@@ -42,6 +42,8 @@ Colors, fonts and symbols for every screen: `.claude/rules/oxygen-design.md`.
 
 Beyond `operating-principles.md` §When to ask, these wait for the user's explicit approval, named target and scope immediately beforehand: a GitHub Release or tag, any change to the real install (`%LOCALAPPDATA%\Programs\oxygen-pi`), paid LLM use (state the expected requests and tokens), a test that touches the user's own terminal or mouse, and a hard-to-reverse deletion. A spec moves to `승인` only on the user's word (`docs/dev-process.md` §2).
 
+A decision an agent made on its own that changes what the user sees is a proposal: bring it to the user before it lands.
+
 ## Files that must not be edited without explicit approval
 
 The salvia defaults (`.claude/rules/salvia/core/salvia-system.md`, Protected files) apply. Add project-specific ones here.

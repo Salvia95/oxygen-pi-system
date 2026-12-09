@@ -445,7 +445,7 @@ ID 는 Claude Console 의 Settings → Workspaces 화면 **ID** 열에 있고 `w
 
 요청 (사용자, 2026-11-16): README 의 `install.cmd` 지원 작업에 "업데이트"가 있는데 설치 폴더의 `install.cmd` 에서는 업데이트가 꺼져 있다 → "실제 업데이트 기능을 추가하고 기존안을 유지하자".
 승인 (사용자, 2026-11-16: "추천안으로 갈게, 업데이트 시에는 패치 노트도 필요할 것 같으니 해당 버전의 패치 노트를 동봉하도록 해줘, 버전이 지난 패치노트는 레포지토리에서만 별도로 아카이빙하고"). D1~D3 은 모두 (a).
-화면 · 흐름은 tui-implementer, 넘김 스크립트 · 압축 풀기 · 패치 노트 파일과 번들 검사는 부모가 구현한다.
+화면 · 흐름은 cli-harness-implementer (`installer/*.mjs`), 넘김 스크립트 · 압축 풀기 · 패치 노트 파일과 번들 검사는 부모가 구현한다.
 
 지금: 업데이트는 새 번들 폴더의 `install.cmd` 에서만 된다. 설치 폴더에서 실행하면 메뉴의 `업데이트` 가 `사용 불가` 다 (`install.mjs` `sameBundle`).
 막는 이유: 설치 폴더의 설치 화면이 실행되는 동안에는 그 폴더의 `runtime/node/node.exe` · `bin/oxy-tui.exe` 가 잠겨 있어 덮어쓸 수 없다.
@@ -491,5 +491,5 @@ ID 는 Claude Console 의 Settings → Workspaces 화면 **ID** 열에 있고 `w
 ### 구현 순서와 확인 방법
 
 1. 화면 없는 부분 (부모): `installer/update-bundle.mjs` (번들 판정 · zip 무결성 · 압축 풀기 · 버전 비교 · 패치 노트 읽기 · 넘김 스크립트 · 임시 폴더 정리), `install.cmd` · `install.sh` 의 넘김 (`OXY_UPDATE_HANDOFF`), `package-bundle.sh` 의 패치 노트 검사와 `docs/patch-notes` 제외, `PATCH_NOTES.md` · `docs/patch-notes/` — 자동 검증: 단위 (`tests/unit-tui.test.mjs` "설치 폴더에서 업데이트"), `package-bundle.sh --check`.
-2. `install.mjs` 연결 (tui-implementer): 메뉴 값 열, 입력 화면, zip 작업 줄, 패치 노트 보이기, 확인 팝업 요약, 넘김 스크립트 쓰기, `--update` 인자, 완료 화면 줄, 시작할 때 D3 정리 — 자동 검증: `just tui-test` · `bash tests/installer-sandbox.sh` 에 "설치 폴더에서 zip 으로 업데이트" · "폴더로 업데이트" · "무결성 불일치" · "`.sha256` 없음" 시나리오. 실측: mintty 80×24 메뉴 · 입력 · 패치 노트 · 확인 · 업데이트 진행 캡처.
+2. `install.mjs` 연결 (cli-harness-implementer): 메뉴 값 열, 입력 화면, zip 작업 줄, 패치 노트 보이기, 확인 팝업 요약, 넘김 스크립트 쓰기, `--update` 인자, 완료 화면 줄, 시작할 때 D3 정리 — 자동 검증: `just tui-test` · `bash tests/installer-sandbox.sh` 에 "설치 폴더에서 zip 으로 업데이트" · "폴더로 업데이트" · "무결성 불일치" · "`.sha256` 없음" 시나리오. 실측: mintty 80×24 메뉴 · 입력 · 패치 노트 · 확인 · 업데이트 진행 캡처.
 3. README 커밋 (2 다음) · 설치본 업데이트 [승인 필요: 실제 설치본] — 실측: 설치 폴더의 `install.cmd` 에서 새 번들 zip 으로 업데이트, `verify.sh` FAIL 0.

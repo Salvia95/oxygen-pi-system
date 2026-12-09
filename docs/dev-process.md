@@ -7,7 +7,7 @@ oxygen-pi-system 을 만드는 방식이다: 무엇을 만들지(명세), 지금
 
 결정된 사항 (사용자, 2026-11-12: "권장안대로 전부 승인할게, 적용하고 커밋해줘")
 - §9 의 D1~D10 을 모두 권장안 (a) 로 정했다. §8 의 A1~A15 를 적용했다 (`dev-process/1`).
-- 위임할 때의 넘김 내용과 결과 검토는 `.claude/rules/delegation-rule.md` 가 기준이다 (D10). 이 문서는 진행판에 남길 것(상태 · 증거 · 실패 분류)을 정한다.
+- 위임할 때의 넘김 내용은 `.claude/rules/salvia/core/delegation-policy.md` §Dispatch contents 가, 이 프로젝트의 담당 경계 · 승인 지점 · 공유 자원은 `.claude/rules/project-constraints.md` 가 기준이다 (D10, 2026-12-09 에 옮김). 이 문서는 진행판에 남길 것(상태 · 증거 · 실패 분류)을 정한다.
 
 이미 쓰고 있는 방식(명세 먼저 · 사용자 승인 후 구현 · 확인받은 캡처가 명세 · 부모를 거치는 역할 분담 · 실측 기록)을 그대로 바탕으로 한다. 새로 더하는 것은 상태 이름과 전이 조건, 진행판 하나, 넘김 양식, 회고를 검사로 바꾸는 규칙이다.
 
@@ -126,14 +126,14 @@ oxygen-pi-system 을 만드는 방식이다: 무엇을 만들지(명세), 지금
 
 1. 진행판에서 `대기` 가 없는 행 중 다음에 움직일 사람이 부모나 에이전트인 것을 고른다. `대기` 가 사용자인 것은 모아서 사용자에게 묻는다 (선택지와 권장안).
 2. 넘기기 전에 공유 자원(아래 표)이 겹치는 검증이 실행 중인지 본다. 겹치면 넘김 내용에 "실행하지 말 것"을 적거나 순서를 미룬다.
-3. `.claude/rules/delegation-rule.md` 와 아래 "넘김과 보고" 에 따라 맡긴다.
+3. 아래 "넘김과 보고" 와 `.claude/rules/salvia/core/delegation-policy.md` §Dispatch contents 에 따라 맡긴다. 담당 경계 · 승인 지점은 `.claude/rules/project-constraints.md` 를 따른다.
 4. 돌려받으면 진행판을 고치고 (상태 · 자동 검증 · 실측 · 증거), 실패면 분류에 따라 되돌린다.
 5. 단계를 마치면 회고를 한 줄 이상 남긴다 (§5). 반복된 실수가 있으면 harness-engineer 에게 규칙화를 맡긴다.
 6. 세션을 마칠 때 사용자에게 알린다: 사용자 결정 대기, `커밋: 안 됨`, `설치본: 안 됨`.
 
 ### 넘김과 보고
 
-무엇을 넘기고 결과를 어떻게 검토하는지는 [`.claude/rules/delegation-rule.md`](../.claude/rules/delegation-rule.md) 가 기준이다 (D10).
+넘기는 내용은 [`delegation-policy.md` §Dispatch contents](../.claude/rules/salvia/core/delegation-policy.md#dispatch-contents) 가, 이 프로젝트의 담당 경계 · 승인 지점 · 공유 자원은 [`project-constraints.md`](../.claude/rules/project-constraints.md) 가 기준이다 (D10).
 이 절은 그 위에 진행판에 남기기 위해 더하는 것만 정한다.
 
 넘길 때 더하는 것
@@ -311,6 +311,7 @@ powershell.exe -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object
   권장 (a): 실제로 오탐한 두 곳 중 하나는 테스트를 고쳐 없애고, 설치 흐름은 규칙으로 직렬화한다. 잠금은 다시 겹칠 때 더한다.
 - D10 위임 규칙과 넘김 양식 — (a) `.claude/rules/delegation-rule.md` 를 위임(넘김 내용 · 검토)의 기준으로 두고, §4 는 그 파일을 가리키며 진행판에 남길 것(상태 · 증거 · 실패 분류)만 정한다 (b) §4 를 기준으로 하고 규칙 파일은 §4 를 가리킨다 (c) 둘 다 그대로.
   권장 (a): 규칙 파일은 부모가 위임할 때마다 읽는 곳이고, 진행판 규칙은 상태 기록에 집중하는 편이 겹치지 않는다. 두 곳의 승인 지점 목록은 같은 말로 맞춘다.
+  - 2026-12-09: `delegation-rule.md` 는 PR #1 에서 삭제했다. 넘김 내용은 `salvia/core/delegation-policy.md` §Dispatch contents, 담당 경계 · 승인 지점 · 공유 자원은 `project-constraints.md` 로 옮겼다.
 
 ## 10. 정할 것
 

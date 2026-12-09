@@ -357,7 +357,7 @@ pi 기본 입력창의 윗줄 · 아랫줄 가로선을 상태가 들어간 테�
 ## 9. 구현 순서와 확인 방법
 
 화면에 늘 보이는 아래쪽(입력창 · 푸터)과 작업 중 화면 대부분을 차지하는 도구 줄을 먼저 하고, 한 번만 보이는 헤더와 세부는 뒤로 둔다. 글꼴은 1단계에서 이 PC 에만 깔아 실측 기준으로 쓰고, 설치 프로그램 반영은 화면이 굳은 뒤에 한다.
-pi extension 단계는 부모(메인 세션)가 구현한다 (`tui-implementer` 는 설치 · Tweak · `oxy-tui` 화면 담당). 8단계의 설치 화면 작업 줄만 tui-implementer 에게 넘긴다.
+pi extension 단계는 부모(메인 세션)가 구현한다 (설치 · Tweak 의 Node 로직은 `cli-harness-implementer`, `oxy-tui` 화면은 `cli-oxy-tui-implementer` 담당). 8단계의 설치 화면 작업 줄만 tui-implementer 에게 넘긴다.
 
 1. 골격 · 사실 확인 (§1 F1–F4, §2) — 자동 검증: `just unit` 에 `layout.ts` · `glyphs.ts` · `brand.ts` 테스트 (한글 · 모호폭 너비, 56/80/120칸 자르기, 밝은 · 어두운 · 256색 값). 실측: D2Coding 을 이 PC 에 사용자 글꼴로 깔고 [승인 필요: 이 PC 에 글꼴 설치], 시험용 extension 으로 F1–F4 를 mintty 80×24 (`-o Font=D2Coding`, psmux 안 · 밖) · WT 에서 캡처해 결과를 §1 에 적는다. `/oxygen-pi-tui on|off` 가 기본 화면으로 돌아가는지.
 2. 입력창 · 푸터 (§5 §6) — 자동 검증: 단위 (쉬는 중 · 작업 중 · bash 모드 · 50/85% · 비용 · 좁음, 상태 키 순서 · psmux 에서 뺄 것). 실측: mock LLM 으로 대화형 pi, mintty 80×24 psmux 밖 · 안 캡처, 작업 중 스피너와 시그니처 색 테두리, `oxy-jobs` 위젯 · `oxy-bar` 와 겹치지 않는지.
@@ -371,7 +371,7 @@ pi extension 단계는 부모(메인 세션)가 구현한다 (`tui-implementer` 
 
 완료 조건: 1–9 단계 + 사용자가 9단계 캡처를 확인함 (확인한 캡처가 이 명세가 된다).
 
-뒤로 미룬 것 (이 명세 밖, 따로 요청이 오면): Tweak 의 extension 켜기 · 끄기 목록에 `oxygen-pi-tui` 넣기 (tui-implementer), 코드 블록 테두리 · 복사, 턴 통계 알림, 모델이 받는 결과 글의 구조화 (D2 (b)), 기존 `oxy-tui` 화면의 점자 스피너를 D2Coding 에서 확인 (`.claude/rules/oxygen-design.md`).
+뒤로 미룬 것 (이 명세 밖, 따로 요청이 오면): Tweak 의 extension 켜기 · 끄기 목록에 `oxygen-pi-tui` 넣기 (cli-harness-implementer), 코드 블록 테두리 · 복사, 턴 통계 알림, 모델이 받는 결과 글의 구조화 (D2 (b)), 기존 `oxy-tui` 화면의 점자 스피너를 D2Coding 에서 확인 (`.claude/rules/oxygen-design.md`).
 
 ## 10. 정할 것
 
