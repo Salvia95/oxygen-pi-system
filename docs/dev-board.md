@@ -9,7 +9,7 @@
 
 | ID | 명세 | 상태 | 대기 | 다음 (담당) | 승인 | 커밋 | 설치본 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `monitor` | `docs/monitor-spec.md` 모니터 pane · 하단 바 | 검증 | 부모: `monitor/4` 캡처 기록 | 기록이 있으면 §5 에 적고 `완료`, 없으면 tuicap 캡처 (tui-implementer) | 2026-11-12 | fc5fee7 b141f3c a3a689b ca8dd05 3a8d810 e6d8475 46a5128 b2b1033 f2b2878 | 기록 없음 |
+| `monitor` | `docs/monitor-spec.md` 모니터 pane · 하단 바 | 검증 | 부모: `monitor/4` 캡처 기록 | 기록이 있으면 §5 에 적고 `완료`, 없으면 tuicap 캡처 (cli-oxy-tui-implementer) | 2026-11-12 | fc5fee7 b141f3c a3a689b ca8dd05 3a8d810 e6d8475 46a5128 b2b1033 f2b2878 | 기록 없음 |
 | `llm-conn` | `docs/tui-spec.md` §11 LLM 연결 · 작업 수준 | 구현 | – | `llm-conn/3` 회귀 테스트 먼저 (부모) | 기록 없음 | a78dcae b2b1033 | 2026-11-12 (연결 편집으로 `dropParams` 보정) |
 | `anthropic-ws` | `docs/tui-spec.md` §11 "Anthropic 워크스페이스" | 검증 | 사용자: 실제 조직 키 · 설치본 반영 승인 | 키가 생기면 `anthropic-ws/1` `anthropic-ws/2` 실측 (부모) | 2026-11-12 | c424194 | 2026-11-13 (`oxygen-pi-20261113.zip`) |
 | `flow-session` | `docs/flow-spec.md` oxy-flow 세션 단위 기록 (사후 명세) | 검증 | 사용자: 과금 실측 요청 (`flow-session/3`) | 요청이 오면 `/3` 설치본의 하이쿠 키로 (부모) | 2026-11-12 | acd4aac | 2026-11-13 (`oxygen-pi-20261113.zip`) |
@@ -137,7 +137,7 @@
 - 2026-11-13 `monitor-tui/3`: 설치 점검 화면의 `번들 구성요소  C:\…\oxygen-pi-sys… (필수 5개 확인)` 줄은 경로 뒤에 괄호 설명이 붙어 `fit` 의 경로 줄임이 적용되지 않고 끝이 잘린다. 후속: `install.mjs` 문구에서 괄호 설명을 경로 앞으로 (tui-spec 범위, 아직 진행판 단계 없음).
 - 2026-11-13 `monitor-tui/4`: 실측에서 `live.json` 의 `updatedAt` 이 이벤트 없는 동안 갱신되지 않아 긴 도구에서 "pi 상태를 알 수 없습니다". 1단계 E2E 는 3초 도구라 놓쳤다. → E2E 를 8초 도구로 바꾸고 갱신 검사를 더했다 (회고: 시간 경계가 있는 동작은 그 경계를 넘는 시험을 둔다).
 - 2026-11-13 `jobs-view/4`: subagent 가 끝날 때 본 대화의 모니터 pane 이 닫혔다. 모니터 pane 기능(`monitor`) 때부터 있던 결함인데, 그동안의 실측에 subagent 가 없어 드러나지 않았다. 또 같은 날 전체 E2E 가 한 번 임시 폴더(`requests.jsonl`)가 사라져 중간에 멈췄고 다시 돌리면 통과했다 (원인 미확인). → 회고: 실측 시나리오에는 그 기능과 함께 쓰이는 다른 기능(subagent · background · 모니터)을 한 번은 함께 넣는다.
-- 2026-11-13 `flow-view/6`: 설치 TUI 의 업데이트는 파일 복사와 설정 파일만 다시 만들고 PATH · WT 프로필 · 바로가기는 다시 쓰지 않는다. 그래서 WT 프로필의 Tokyo Night 색 구성(`flow-view` T3)이 업데이트로는 기존 설치본에 들어가지 않았다 (이 PC 는 부모가 설치본의 `addTerminalProfile` 로 다시 씀, 기존 파일은 scratchpad `wt-fragment.bak.json`). 후속: 업데이트가 등록된 WT 프로필을 다시 쓰도록 (`docs/tui-spec.md` 의 업데이트 단계, tui-implementer).
+- 2026-11-13 `flow-view/6`: 설치 TUI 의 업데이트는 파일 복사와 설정 파일만 다시 만들고 PATH · WT 프로필 · 바로가기는 다시 쓰지 않는다. 그래서 WT 프로필의 Tokyo Night 색 구성(`flow-view` T3)이 업데이트로는 기존 설치본에 들어가지 않았다 (이 PC 는 부모가 설치본의 `addTerminalProfile` 로 다시 씀, 기존 파일은 scratchpad `wt-fragment.bak.json`). 후속: 업데이트가 등록된 WT 프로필을 다시 쓰도록 (`docs/tui-spec.md` 의 업데이트 단계, cli-harness-implementer).
 - 2026-11-13 `jobs-view/1`: E2E `liveHeartbeat` 가 한 번 실패, 다시 돌리면 통과. 원인: 8초 도구에서 상태를 늦게 읽으면 다음 5초 갱신 전에 도구가 끝난다 → 도구를 12초로. 같은 날 단위 시험의 `FLOW.md` 걸린 시간 `(0:00)` 도 커밋이 1초를 넘으면 실패 → `m:ss` 형태만 본다 (회고: 시간 값을 정확히 맞추는 시험은 경계보다 넉넉한 여유를 둔다).
 - 2026-11-13 `monitor-tui/5`: 실제 LLM 실측에서 모니터가 `flow.json` 을 읽는 순간 oxy-flow 의 쓰기(이름 바꾸기)가 Windows EPERM 으로 실패. mock E2E 는 모니터 pane 을 띄우지 않아 놓쳤다. → 공용 `writeAtomic` 으로 다시 시도, 동시 읽기 단위 시험 추가 (회고: 다른 프로세스가 읽는 파일을 쓰는 코드는 동시 읽기 시험을 둔다).
 - 2026-11-20 `upgrade-check/5`: 여유 메모리 1.1GB 에서 전체 실행의 Rust · E2E · 설치 흐름이 0초 · 빈 출력으로 FAIL (프로세스가 뜨지 못함), 이유가 로그에 없었다. → `tests/upgrade-check/run.mjs` 가 실행 오류 · 신호를 결과 줄로 남긴다. 전체 실행은 약 15분이라 메모리 여유를 보고 돌린다.
