@@ -6,7 +6,10 @@
   ],
   "default_branch": "main",
   "scm": {
-    "provider": "github"
+    "provider": "github",
+    "pre_commit": {
+      "harness": "bash tests/precommit.sh"
+    }
   },
   "docs": {
     "timezone": "Asia/Seoul"
