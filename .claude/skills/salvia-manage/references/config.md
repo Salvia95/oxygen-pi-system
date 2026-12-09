@@ -1,0 +1,1 @@
+../../../../.salvia/packs/core/skills/salvia-manage/references/config.md

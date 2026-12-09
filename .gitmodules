@@ -1,0 +1,3 @@
+[submodule ".salvia"]
+	path = .salvia
+	url = https://github.com/Salvia95/salvia-agent-system
