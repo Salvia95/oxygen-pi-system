@@ -1,0 +1,1 @@
+../../../.salvia/packs/lang-typescript/skills/typescript-conventions/SKILL.md

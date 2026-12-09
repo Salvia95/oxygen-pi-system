@@ -1,0 +1,1 @@
+../../../.salvia/packs/lang-rust/skills/rust-orientation/SKILL.md

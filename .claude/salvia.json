@@ -1,0 +1,68 @@
+{
+  "packs": [
+    "core",
+    "docs",
+    "quality"
+  ],
+  "default_branch": "main",
+  "scm": {
+    "provider": "github"
+  },
+  "docs": {
+    "timezone": "Asia/Seoul"
+  },
+  "workspaces": {
+    "harness": {
+      "path": ".",
+      "domain": "cli",
+      "language": "typescript",
+      "test": {
+        "provider": "node-test"
+      },
+      "gates": {
+        "typecheck": "just typecheck",
+        "test": "just test"
+      },
+      "profile": "tui",
+      "conventions": [
+        "oxygen-tui"
+      ],
+      "implementer": {
+        "in": [
+          "installer/**",
+          "agent/extensions/**",
+          "agent/templates/**",
+          "scripts/**",
+          "tests/**",
+          "config/**",
+          "wrappers/**",
+          "manifest/**",
+          "justfile",
+          "env.sh",
+          "install.sh",
+          "install.cmd",
+          "tweak.sh",
+          "tweak.cmd",
+          "oxy",
+          "oxy.cmd"
+        ]
+      }
+    },
+    "oxy-tui": {
+      "path": "installer/oxy-tui",
+      "domain": "cli",
+      "language": "rust",
+      "framework": "ratatui",
+      "profile": "tui",
+      "test": {
+        "provider": "cargo"
+      },
+      "gates": {
+        "test": "PATH=\"$HOME/.cargo/bin:$PATH\" cargo test --release"
+      },
+      "conventions": [
+        "oxygen-tui"
+      ]
+    }
+  }
+}

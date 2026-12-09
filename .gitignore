@@ -34,3 +34,8 @@
 /agent/rate/
 # configure 가 만드는 psmux 설정 (PC 의 Git Bash 경로가 들어감)
 /agent/psmux.conf
+
+# salvia-agent-system
+.claude/settings.local.json
+.claude/pipeline-state/
+.claude/worktrees/
