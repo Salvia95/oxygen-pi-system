@@ -1,1 +1,0 @@
-../../../.salvia/packs/lang-rust/skills/rust-testing/SKILL.md

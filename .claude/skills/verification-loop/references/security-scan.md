@@ -1,1 +1,0 @@
-../../../../.salvia/packs/quality/skills/verification-loop/references/security-scan.md

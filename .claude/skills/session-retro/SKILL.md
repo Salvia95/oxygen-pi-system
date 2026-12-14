@@ -1,1 +1,0 @@
-../../../.salvia/packs/core/skills/session-retro/SKILL.md

@@ -1,1 +1,0 @@
-../../../.salvia/packs/quality/skills/review-recipes/SKILL.md

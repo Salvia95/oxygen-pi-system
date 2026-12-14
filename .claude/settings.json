@@ -69,7 +69,7 @@
           {
             "type": "command",
             "command": "bash \"$CLAUDE_PROJECT_DIR\"/.salvia/scripts/salvia-hook.sh SubagentStart",
-            "timeout": 20
+            "timeout": 30
           }
         ]
       }

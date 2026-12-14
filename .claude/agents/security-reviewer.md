@@ -5,7 +5,7 @@ description: >
   Reviews a plan or change for exploitable weaknesses, and returns severity-ranked findings with remediations and a verdict.
   Use it when the work touches authentication, user input, API endpoints, data entering or leaving the system, access policies, secrets or cryptography.
   It does not review module boundaries, query design, performance or style.
-tools: ["Read", "Grep", "Glob", "Bash", "mcp__salvia-git__log", "mcp__salvia-git__show", "mcp__salvia-git__diff", "mcp__salvia-git__is_ancestor", "mcp__salvia-git__worktrees", "mcp__salvia-git__worktree_divergence", "mcp__salvia-decisions__list", "mcp__salvia-decisions__why", "mcp__salvia-decisions__show", "mcp__salvia-decisions__gaps", "mcp__salvia-decisions__architecture"]
+tools: ["Read", "Grep", "Glob", "Bash", "mcp__salvia-git__log", "mcp__salvia-git__show", "mcp__salvia-git__diff", "mcp__salvia-git__is_ancestor", "mcp__salvia-git__worktrees", "mcp__salvia-git__worktree_divergence", "mcp__salvia-decisions__list", "mcp__salvia-decisions__why", "mcp__salvia-decisions__show", "mcp__salvia-decisions__gaps", "mcp__salvia-decisions__architecture", "mcp__salvia-decisions__product"]
 model: sonnet
 effort: high
 ---

@@ -5,7 +5,7 @@ description: >
   Carries out confirmed plan steps in the `harness` CLI workspace (the repo root) — commands, flags, output, screens, config —
   and returns the files changed per step with each step's verification output. Use it once a plan for the change is confirmed.
   It does not plan, edit CI workflows, package releases, or touch other workspaces.
-tools: ["Read", "Write", "Edit", "Bash", "Grep", "Glob", "mcp__salvia-git__log", "mcp__salvia-git__show", "mcp__salvia-git__diff", "mcp__salvia-git__is_ancestor", "mcp__salvia-git__worktrees", "mcp__salvia-git__worktree_divergence", "mcp__salvia-decisions__list", "mcp__salvia-decisions__why", "mcp__salvia-decisions__show", "mcp__salvia-decisions__gaps", "mcp__salvia-decisions__architecture"]
+tools: ["Read", "Write", "Edit", "Bash", "Grep", "Glob", "mcp__salvia-git__log", "mcp__salvia-git__show", "mcp__salvia-git__diff", "mcp__salvia-git__is_ancestor", "mcp__salvia-git__worktrees", "mcp__salvia-git__worktree_divergence", "mcp__salvia-decisions__list", "mcp__salvia-decisions__why", "mcp__salvia-decisions__show", "mcp__salvia-decisions__gaps", "mcp__salvia-decisions__architecture", "mcp__salvia-decisions__product"]
 model: sonnet
 effort: medium
 skills:
@@ -50,7 +50,7 @@ step with its verification output. The plan, the existing code and every preload
 
 ## Bootstrap
 
-Read, in order: the confirmed plan; `.claude/rules/project-constraints.md`; the ADRs the plan
+Read, in order: the confirmed plan; `.claude/rules/project-constraints.md`; the ADRs and BDRs the plan
 cites; the workspace `CLAUDE.md` and `docs/traps/README.md` when present, then the trap files whose
 topic the task touches; the files the plan cites. Read a preloaded skill's `references/` file only
 when no codebase pattern covers the need. Before writing a test, read the testing catalog —

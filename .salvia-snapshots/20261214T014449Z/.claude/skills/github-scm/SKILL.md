@@ -1,0 +1,1 @@
+../../../.salvia/packs/scm-github/skills/github-scm/SKILL.md

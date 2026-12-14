@@ -1,0 +1,1 @@
+../../../../.salvia/packs/scm/skills/scm-git/references/scm-git-traps.md

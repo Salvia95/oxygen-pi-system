@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "salvia-decisions": {
+      "command": "python3",
+      "args": [
+        ".salvia/packs/docs/skills/decision-records/scripts/decision_mcp.py"
+      ]
+    },
+    "salvia-git": {
+      "command": "python3",
+      "args": [
+        ".salvia/packs/core/mcp/salvia_git.py"
+      ]
+    }
+  }
+}

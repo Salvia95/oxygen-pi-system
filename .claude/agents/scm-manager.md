@@ -5,7 +5,7 @@ description: >
   Does source-control work on the repo host — convention-checked commits, branches, push, pull request creation and merge, issues, code and repository search —
   and returns what landed (SHA, PR URL, merge state). Use it whenever work needs to reach the repository.
   It does not discard uncommitted work, force-push, run a test gate, or merge while CI is red.
-tools: ["Read", "Grep", "Glob", "Bash", "mcp__salvia-git__log", "mcp__salvia-git__show", "mcp__salvia-git__diff", "mcp__salvia-git__is_ancestor", "mcp__salvia-git__worktrees", "mcp__salvia-git__worktree_divergence", "mcp__salvia-decisions__list", "mcp__salvia-decisions__why", "mcp__salvia-decisions__show", "mcp__salvia-decisions__gaps", "mcp__salvia-decisions__architecture"]
+tools: ["Read", "Grep", "Glob", "Bash", "mcp__salvia-git__log", "mcp__salvia-git__show", "mcp__salvia-git__diff", "mcp__salvia-git__is_ancestor", "mcp__salvia-git__worktrees", "mcp__salvia-git__worktree_divergence", "mcp__salvia-decisions__list", "mcp__salvia-decisions__why", "mcp__salvia-decisions__show", "mcp__salvia-decisions__gaps", "mcp__salvia-decisions__architecture", "mcp__salvia-decisions__product"]
 model: sonnet
 effort: medium
 skills:

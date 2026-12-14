@@ -5,7 +5,7 @@ description: >
   Reviews a plan or change for its structure — module boundaries, shared contracts, data flow and fit with accepted ADRs —
   and returns severity-ranked findings with a verdict. Use it when work spans workspaces or changes a shared contract, a boundary or an ADR's decision.
   It does not review security, CI, query performance or deployment.
-tools: ["Read", "Grep", "Glob", "Bash", "mcp__salvia-git__log", "mcp__salvia-git__show", "mcp__salvia-git__diff", "mcp__salvia-git__is_ancestor", "mcp__salvia-git__worktrees", "mcp__salvia-git__worktree_divergence", "mcp__salvia-decisions__list", "mcp__salvia-decisions__why", "mcp__salvia-decisions__show", "mcp__salvia-decisions__gaps", "mcp__salvia-decisions__architecture"]
+tools: ["Read", "Grep", "Glob", "Bash", "mcp__salvia-git__log", "mcp__salvia-git__show", "mcp__salvia-git__diff", "mcp__salvia-git__is_ancestor", "mcp__salvia-git__worktrees", "mcp__salvia-git__worktree_divergence", "mcp__salvia-decisions__list", "mcp__salvia-decisions__why", "mcp__salvia-decisions__show", "mcp__salvia-decisions__gaps", "mcp__salvia-decisions__architecture", "mcp__salvia-decisions__product"]
 model: opus
 effort: high
 ---

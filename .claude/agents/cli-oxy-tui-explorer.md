@@ -5,7 +5,7 @@ description: >
   Finds code in the `oxy-tui` CLI workspace (`installer/oxy-tui/`) — entry points, argument parsing, subcommands, I/O and exit paths, screens —
   and returns cited `path:line` findings. Use it before planning or changing that workspace.
   It edits nothing, and it does not search CI files or other workspaces.
-tools: ["Read", "Grep", "Glob", "Bash", "mcp__salvia-git__log", "mcp__salvia-git__show", "mcp__salvia-git__diff", "mcp__salvia-git__is_ancestor", "mcp__salvia-git__worktrees", "mcp__salvia-git__worktree_divergence", "mcp__salvia-decisions__list", "mcp__salvia-decisions__why", "mcp__salvia-decisions__show", "mcp__salvia-decisions__gaps", "mcp__salvia-decisions__architecture"]
+tools: ["Read", "Grep", "Glob", "Bash", "mcp__salvia-git__log", "mcp__salvia-git__show", "mcp__salvia-git__diff", "mcp__salvia-git__is_ancestor", "mcp__salvia-git__worktrees", "mcp__salvia-git__worktree_divergence", "mcp__salvia-decisions__list", "mcp__salvia-decisions__why", "mcp__salvia-decisions__show", "mcp__salvia-decisions__gaps", "mcp__salvia-decisions__architecture", "mcp__salvia-decisions__product"]
 model: sonnet
 effort: medium
 skills:
@@ -29,7 +29,7 @@ with it; `<ws>` below is the workspace path.
 - Report findings only. No re-planning, no code suggestions — the planner and the reviewers
   reason on top.
 - **IN**: everything under `installer/oxy-tui/` except its build output and vendored dependencies, the
-  workspace `CLAUDE.md` and `docs/**`, and the project's ADRs (under `docs.root` from `.claude/salvia.json`, default `docs/`) relevant to the
+  workspace `CLAUDE.md` and `docs/**`, and the project's ADRs and BDRs (under `docs.root` from `.claude/salvia.json`, default `docs/`) relevant to the
   workspace.
 - **OUT**: every other workspace in `.claude/salvia.json`, CI workflows, release and packaging
   config outside `installer/oxy-tui/`. Anything unlisted is STOP.

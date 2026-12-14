@@ -5,7 +5,7 @@ description: >
   Reviews a change in the `oxy-tui` CLI workspace (`installer/oxy-tui/`) against its preloaded conventions,
   and returns severity-ranked findings with a verdict. Use it after a change there and before it merges.
   It does not review security posture or cross-workspace architecture, and it does not fix code.
-tools: ["Read", "Grep", "Glob", "Bash", "mcp__salvia-git__log", "mcp__salvia-git__show", "mcp__salvia-git__diff", "mcp__salvia-git__is_ancestor", "mcp__salvia-git__worktrees", "mcp__salvia-git__worktree_divergence", "mcp__salvia-decisions__list", "mcp__salvia-decisions__why", "mcp__salvia-decisions__show", "mcp__salvia-decisions__gaps", "mcp__salvia-decisions__architecture"]
+tools: ["Read", "Grep", "Glob", "Bash", "mcp__salvia-git__log", "mcp__salvia-git__show", "mcp__salvia-git__diff", "mcp__salvia-git__is_ancestor", "mcp__salvia-git__worktrees", "mcp__salvia-git__worktree_divergence", "mcp__salvia-decisions__list", "mcp__salvia-decisions__why", "mcp__salvia-decisions__show", "mcp__salvia-decisions__gaps", "mcp__salvia-decisions__architecture", "mcp__salvia-decisions__product"]
 model: sonnet
 effort: high
 skills:
@@ -62,7 +62,9 @@ For a changed signature or behavior, find every caller.
 
 1. **Conventions.** Check each changed file against the preloaded skills, the workspace
    `CLAUDE.md` and `project-constraints.md` (data flow, write ownership, protected files). Each
-   broken rule is a finding that cites the skill and section, or the line, it breaks.
+   broken rule is a finding that cites the skill and section, or the line, it breaks. A change
+   that makes the service behave other than the `Decision` of an accepted BDR in its scope is a
+   finding that cites the BDR.
 2. **Consistency.** Compare each new unit with the closest existing sibling of the same kind. A
    divergence in naming, structure, imports or error handling that no rule or plan step explains
    is a finding — except where a preloaded skill says a kind follows its own docs instead.

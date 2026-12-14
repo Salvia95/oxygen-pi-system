@@ -1,0 +1,1 @@
+../../../.salvia/packs/domain-cli/skills/tui-guidelines/SKILL.md

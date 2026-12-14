@@ -1,0 +1,1 @@
+../../../../.salvia/packs/quality/skills/review-recipes/references/architecture.md

@@ -1,0 +1,1 @@
+../../../../.salvia/packs/quality/skills/verification-loop/references/gate-operations.md

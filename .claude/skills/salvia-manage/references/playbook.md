@@ -1,1 +1,0 @@
-../../../../.salvia/packs/core/skills/salvia-manage/references/playbook.md
