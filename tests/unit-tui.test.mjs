@@ -506,6 +506,41 @@ test("oxy-tui.exe: --version 에 monitor, demo monitor --model --exit-after 가 
   assert.equal(spawnSync(exe, ["--pipe", "x", "--mode", "nope"], { encoding: "utf8" }).status, 2);
 });
 
+// ---------------------------------------------------------------- 파일 복사: npm 패키지 폴더 바꿔 넣기 (docs/upgrade-check-spec.md §8.4)
+test("파일 복사: vendor/pi · vendor/dbhub 는 지우고 새로 복사, 그 밖은 덮어쓰기, 고르지 않은 폴더 · 번들 자신은 지우지 않음", async () => {
+  const { mkdirSync } = await import("node:fs");
+  const { createSystem } = await import("../installer/system.mjs");
+  const box = mkdtempSync(join(tmpdir(), "oxy-copy-"));
+  const put = (p, text = "x") => { mkdirSync(join(p, ".."), { recursive: true }); writeFileSync(p, text); };
+  try {
+    const root = join(box, "bundle");
+    put(join(root, "vendor", "pi", "node_modules", "new-dep", "package.json"), "new");
+    put(join(root, "vendor", "dbhub", "node_modules", "db-new", "package.json"), "new");
+    put(join(root, "bin", "rg.exe"), "rg-new");
+    const dest = join(box, "install");
+    // 예전 설치: 예전 pi 의 패키지 폴더 · 예전 dbhub · 사용자 파일 · 번들에 없는 bin 파일
+    put(join(dest, "vendor", "pi", "node_modules", "old-dep", "package.json"), "old");
+    put(join(dest, "vendor", "dbhub", "node_modules", "db-old", "package.json"), "old");
+    put(join(dest, "agent", "oxy.env"), "OXY_KEEP=1");
+    put(join(dest, "bin", "extra.exe"), "keep");
+    const sys = createSystem({ root, sandbox: join(box, "sb") });
+    await sys.copyBundle(dest, () => {});
+    assert.ok(existsSync(join(dest, "vendor", "pi", "node_modules", "new-dep", "package.json")));
+    assert.ok(!existsSync(join(dest, "vendor", "pi", "node_modules", "old-dep")), "예전 pi 의 패키지 폴더가 남음");
+    assert.ok(!existsSync(join(dest, "vendor", "dbhub", "node_modules", "db-old")), "예전 dbhub 의 패키지 폴더가 남음");
+    assert.equal(readFileSync(join(dest, "agent", "oxy.env"), "utf8"), "OXY_KEEP=1");
+    assert.equal(readFileSync(join(dest, "bin", "extra.exe"), "utf8"), "keep");   // npm 폴더가 아니면 지우지 않는다 (지금처럼 덮어쓰기)
+    assert.equal(readFileSync(join(dest, "bin", "rg.exe"), "utf8"), "rg-new");
+    // 고르지 않아 복사하지 않는 npm 폴더는 건드리지 않는다
+    put(join(dest, "vendor", "dbhub", "node_modules", "db-old", "package.json"), "old");
+    await sys.copyBundle(dest, () => {}, ["vendor/dbhub"]);
+    assert.ok(existsSync(join(dest, "vendor", "dbhub", "node_modules", "db-old")), "고르지 않은 dbhub 폴더를 지움");
+    // 번들 폴더 자신에 복사하면 cp 가 오류를 내는데, 그 전에 번들의 npm 폴더를 지우지 않는다
+    await assert.rejects(sys.copyBundle(root, () => {}), /EINVAL/);
+    assert.ok(existsSync(join(root, "vendor", "pi", "node_modules", "new-dep", "package.json")), "번들 자신의 vendor/pi 를 지움");
+  } finally { rmSync(box, { recursive: true, force: true }); }
+});
+
 // ---------------------------------------------------------------- 터미널 글꼴 D2Coding (docs/tui-spec.md §12)
 test("글꼴 D2Coding: 새로 설치 · 이미 있음 · 새 버전 · 번들에 없음 · 제거, 프로필 font.face 와 mintty 바로가기", async () => {
   const { mkdirSync } = await import("node:fs");

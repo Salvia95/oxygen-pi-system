@@ -8,6 +8,8 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { CATALOG, readLock } from "./components.mjs";
 
 export const MARKER = ".oxy-install";
+/** 업데이트 때 지우고 새로 복사하는 npm 패키지 폴더 (docs/upgrade-check-spec.md §8.4) */
+export const NPM_DIRS = ["vendor/pi", "vendor/dbhub"];
 
 /** 터미널 글꼴 (docs/tui-spec.md §12): 번들의 vendor/fonts/d2coding 파일과 사용자 글꼴 레지스트리 값 이름 */
 export const FONT_FACE = "D2Coding";
@@ -128,6 +130,13 @@ export function createSystem({ root, sandbox = null }) {
       // 복사 전에 설치 표시(partial)를 쓴다: 복사 중에 끊겨도 다음 실행이 이 폴더를 우리 설치(ours)로 보고 이어서 복사한다
       mkdirSync(dest, { recursive: true });
       sys.writeMarker(dest, { partial: true });
+      // npm 패키지 폴더는 덮어쓰지 않고 바꿔 넣는다: 예전 버전이 남긴 중첩 node_modules 가 새 버전 대신 불려 오지 않게 (docs/upgrade-check-spec.md §8.4)
+      // 이번 복사에 들어가는 폴더만, 번들 폴더 자신에 복사할 때는 지우지 않는다. 지우기가 실패하면(파일을 잡은 pi 등) 복사 실패와 같게 멈춘다
+      if (!sys.isSameDir(root, dest)) {
+        for (const d of NPM_DIRS) {
+          if (existsSync(join(root, d)) && !excluded(join(root, d))) rmSync(join(dest, d), { recursive: true, force: true });
+        }
+      }
       let done = 0;
       let lastTick = 0;
       await cp(root, dest, {

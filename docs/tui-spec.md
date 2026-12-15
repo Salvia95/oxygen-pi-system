@@ -466,6 +466,7 @@ ID 는 Claude Console 의 Settings → Workspaces 화면 **ID** 열에 있고 `w
 7. 정리: D3.
 
 - 줄 입력 모드에서도 같은 순서다 (입력 화면은 줄 입력, 확인은 번호).
+- `파일 복사` 는 npm 패키지 폴더(`vendor/pi` · `vendor/dbhub`)를 덮어쓰지 않고 지운 뒤 새로 복사한다 (`docs/upgrade-check-spec.md` §8.4). 흐름 · 문구는 바뀌지 않는다.
 - 업데이트를 취소하거나 오류로 멈추면 넘김 스크립트를 쓰지 않으므로 설치 폴더의 `install.cmd` 는 그대로 끝난다.
 - README `설정 변경, 업데이트, 제거` 표의 `install.cmd` 행(`처음부터 다시 설정, 업데이트, 상태 점검, 제거`)은 이 절이 구현되면 사실이 된다. 구현 전에는 README 를 올리지 않는다.
 

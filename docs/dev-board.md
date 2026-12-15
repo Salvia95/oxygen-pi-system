@@ -26,6 +26,7 @@
 | `flow-rollback` | `docs/flow-rollback-spec.md` Completed Flow · Task 단위 롤백 · 그림자 저장소 (Before Commit Task 대체) | 검증 | 사용자: 모니터 pane 에서 r · u 화면 확인 | 확인되면 `완료` (부모). 실제 Haiku 로 4단계 확인함 | 2026-11-14 | cfec477 16ee6b8 6500822 09d1780 4593e19 | 2026-11-14 |
 | `rate-limit` | `docs/rate-limit-spec.md` 연결별 RPM · TPM 한도 대기 (프로세스 공유, 푸터 · Flow Monitor 표시) | 검증 | 사용자: 실제 vLLM 에서 한도를 걸어 화면 확인 | 확인되면 `완료` (부모) | 2026-11-14 | 67e8b3c dc4d55d 3ebf058 0a79c01 | 2026-11-14 |
 | `upgrade-check` | `docs/upgrade-check-spec.md` 구성요소 업데이트 검증 (영향 표 · pi 계약 · 타입 · 도구 확인 · `just upgrade-check`) | 완료 | – | 없음 (ast-grep 0.51.3 은 사용자 결정으로 유지, 2026-11-20) | 2026-11-20 | 0cf12e7 | 해당 없음 |
+| `pi-upgrade` | `docs/upgrade-check-spec.md` §8 pi 단독 업데이트의 빈틈 (Node 요구 버전 · 도구 이름 검사, 설치본 npm 폴더 바꿔 넣기) | 완료 | – | 커밋 (부모) | 2026-12-14 | – | 해당 없음 |
 
 ## 단계
 
@@ -90,6 +91,9 @@
 | `upgrade-check/3` | 타입 검사 `just typecheck` (§3 C2, D1) | 완료 | `타입 검사 통과` (typescript 7.0.2) · 단위 `# pass 108` `# fail 0` (HEAD 47ae34e + 미커밋) | 틀린 사용 파일에서 TS2769 · TS2551 (2026-11-20). 처음 오류 12개는 extension 타입 선언을 고쳐 없앰 | `tests/upgrade-check/tsconfig.json` `docs/upgrade-check-spec.md` §3 |
 | `upgrade-check/4` | 도구 확인 (§3 C3) | 완료 | `bash tests/upgrade-check/tools.sh` 16개 도구 (HEAD 47ae34e + 미커밋): 처음 `FAIL glab: api --jq` → skill 수정 뒤 `도구 확인 통과` | 진짜 결함 1건: `gitlab-workflow` 의 `glab api --jq` (2026-11-20) | `tests/upgrade-check/tools.sh` `tests/upgrade-check/tool-usage.mjs` |
 | `upgrade-check/5` | `just upgrade-check` · 통과 기록 · 번들링 막기 · 문서 (§4, D2 · D3) | 완료 | 단위 `# pass 15` (`tests/unit-upgrade.test.mjs`) · 위생 · 진행판 통과. `package-bundle.sh --check` 가 기록 없음으로 막고 `--force` 로 넘김 (2026-11-20) | 전체 실행 8개 검사 PASS (lock b60621db089c780f) · D4 ast-grep 0.51.3 시험: gate 막음 → `just upgrade-check` PASS → `package --check` 통과 (2026-11-20, `docs/upgrade-check-spec.md` §5) | `tests/upgrade-check/run.mjs` |
+| `pi-upgrade/1` | Node 요구 버전 검사 (§8.2 C4, D2) | 완료 | `just contract` `pi 계약 검사 통과` · 단위 `# pass 19` `# fail 0` · `타입 검사 통과` · 위생 (HEAD 691af3d + 미커밋, 2026-12-14 부모) | engines `>=99.0.0` 임시 복사본에서 `FAIL` · 종료코드 1 (2026-12-14) | `tests/upgrade-check/pi-contract.mjs` `docs/upgrade-check-spec.md` §8.2 |
+| `pi-upgrade/2` | 도구 이름 검사 (§8.3 C5) | 완료 | `just contract` `PASS 도구 이름 8개` · 단위 `# pass 19` `# fail 0` (HEAD 691af3d + 미커밋, 2026-12-14 부모) | `scout.md` 에 `search_web` 을 넣은 임시 폴더에서 `FAIL` · 종료코드 1 (2026-12-14) | `tests/upgrade-check/pi-contract.mjs` `docs/upgrade-check-spec.md` §8.3 |
+| `pi-upgrade/3` | 설치본 업데이트에서 npm 패키지 폴더 바꿔 넣기 (§8.4, D1) | 완료 | 단위 `tests/unit-tui.test.mjs` `# pass 31` `# fail 0` (고치기 전 FAIL 확인) · `타입 검사 통과` · 위생 (HEAD 691af3d + 미커밋, 2026-12-14 부모). 설치 흐름 `설치 TUI 테스트 통과` (`just upgrade-check pi`, HEAD 7065150 + 미커밋, 2026-12-15 부모) | `PASS 업데이트: vendor/pi 를 바꿔 넣음 (예전 패키지 폴더 없음 · pi 실행)`. 고치기 전 FAIL 은 단위로만 (설치 흐름은 메모리 부족으로 중단) (2026-12-15) | `installer/system.mjs` `docs/upgrade-check-spec.md` §8.4 |
 
 ## 메모
 

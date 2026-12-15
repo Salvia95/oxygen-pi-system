@@ -77,7 +77,10 @@ echo "OXY_CUSTOM_KEEP=1" >> "$I/agent/oxy.env"
 SHORTCUT="$SB/Desktop/Oxygen Pi.lnk.json"
 jq 'del(.profiles[0].colorScheme) | del(.schemes)' "$WTF" > "$SB/wt.stale" && cp "$SB/wt.stale" "$WTF"
 echo '{}' > "$SHORTCUT"
+#    예전 pi 가 남긴 패키지 폴더(새 번들에는 없음)를 심어 둔다: 업데이트는 vendor/pi 를 지우고 새로 복사한다 (upgrade-check-spec §8.4)
+mkdir -p "$I/vendor/pi/node_modules/oxy-stale-test" && echo '{"name":"oxy-stale-test","version":"0.0.1"}' > "$I/vendor/pi/node_modules/oxy-stale-test/package.json"
 run "업데이트" "$NODE" 3 "" 1 2 ""
+chk "업데이트: vendor/pi 를 바꿔 넣음 (예전 패키지 폴더 없음 · pi 실행)"   '[[ ! -e "$I/vendor/pi/node_modules/oxy-stale-test" ]] && [[ "$(cd "$SB" && env -u TMUX bash "$I/oxy" --no-mux --version </dev/null 2>&1 | tail -1)" == "$ver" ]]'
 chk "업데이트: WT 프로필 다시 씀 (colorScheme 복원 · 셸 유지)"   '[[ $(jq -r ".profiles[0].colorScheme + \" \" + .schemes[0].background" "$WTF") == "Oxygen #141A17" ]] && grep -q "bash.exe.*env.sh" "$WTF"'
 chk "업데이트: 바탕화면 바로가기 다시 씀"            '[[ -n $(jq -r ".target // empty" "$SHORTCUT") ]]'
 chk "업데이트: 작업 줄 (WT 프로필 갱신 · 바로가기 갱신)"   'grep -q "Windows Terminal 프로필 갱신" "$SB/out.txt" && grep -q "바탕화면 바로가기 갱신" "$SB/out.txt"'

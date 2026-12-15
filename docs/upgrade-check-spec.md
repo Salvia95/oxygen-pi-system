@@ -143,3 +143,87 @@
 ## 7. 정할 것
 
 - 없음
+
+## 8. pi 단독 업데이트의 빈틈
+
+pi 를 다른 구성요소와 따로 올릴 때 지금 검사와 설치본 업데이트가 놓치는 세 곳을 메운다.
+진행 상태: [진행판](dev-board.md) 의 `pi-upgrade` 행.
+
+요청 (사용자, 2026-12-14): "현재 구조에서 pi가 업데이트 되었을 때 나머지 구성요소들과 독립적으로 업데이트 할 수 있는 구조인지 확인해줘" → 점검 보고(§8.1) 뒤 "명세부터 써줘".
+결정된 사항 (사용자, 2026-12-14: "추천안으로 갈게")
+- D1 (a) 복사 직전에 설치본의 npm 패키지 폴더를 지우고 새로 복사한다.
+- D2 (a) C4 는 pi 와 dbhub 둘 다 본다.
+- 명세 승인 (같은 메시지).
+
+### 8.1 점검 결과 (2026-12-14, HEAD 691af3d, pi 1.5.0 · Node 22.23.4)
+
+이미 따로 올릴 수 있는 것
+- lock 고치기 → `fetch-bundle.sh --only=pi --update-lock` 이 pi 만 다시 받는다. pi 는 자기 lock(`manifest/pi-package-lock.json`)으로 `vendor/pi` 에 따로 설치된다.
+- extension 의 `@earendil-works/pi-coding-agent` · `pi-tui` · `typebox` import 는 pi 의 extension loader 가 실행 중인 pi 자신의 패키지로 연결한다 (`dist/core/extensions/loader.js` 의 alias). 따로 맞출 사본이 없다.
+- `just upgrade-check pi` 가 §2 표의 검사를 돌리고, 통과 기록이 없는 lock 은 `just package` 가 막는다.
+- pi 의 `grep` · `find` 는 PATH 의 번들 `rg` · `fd` 를 쓰고, `env.sh` 의 `PI_OFFLINE` 때문에 스스로 내려받지 않는다.
+- 설치본 업데이트는 번들 단위다 (폐쇄망 배포의 설계. 바꾸지 않는다).
+
+빈틈
+- G7 Node 요구 버전: pi 1.5.0 의 `engines.node` 는 `>=22.19.0` 이다. 새 pi 가 이 값을 올리면 `node` 행도 함께 올려야 하는데, `engines` 를 보는 검사가 없다. `npm ci` 는 경고만 내고, 문제는 E2E 의 엉뚱한 실패로 늦게 드러난다.
+- G8 설치본에 남는 예전 파일: 업데이트의 파일 복사(`installer/system.mjs` `copyBundle`)는 새 번들을 설치 폴더 위에 덮어쓰고 예전 파일을 지우지 않는다. 지금 pi lock 에는 다른 패키지 안에 따로 들어간 의존성이 6개 있다 (예: `node_modules/gaxios/node_modules/agent-base`). 새 pi 에서 이 배치가 바뀌면 남은 예전 버전이 새 버전 대신 불려 올 수 있다. 설치 흐름 테스트는 같은 번들로 업데이트하므로 이 경우를 보지 않는다. (구조상 위험. 실측하지 않았다.)
+- G9 도구 이름: `agent/settings.json` 의 `defaultTools` 와 `agent/agents/*.md` 의 `tools:` 는 pi 내장 도구 이름(`read` · `grep` · `find` · `ls` …)에 기댄다. C1 은 이 이름을 보지 않는다. pi 가 도구 이름을 바꾸면 E2E 가 그 도구를 실제로 쓸 때만 드러난다.
+
+### 8.2 C4 Node 요구 버전 (C1 pi 계약 검사에 더함)
+
+- `tests/upgrade-check/pi-contract.mjs` 가 번들 npm 패키지 pi(`vendor/pi`) · dbhub(`vendor/dbhub`, D2)의 `package.json` 에서 `engines.node` 를 읽고, `manifest/tools.lock.tsv` 의 `node` 행 버전이 그 범위를 만족하는지 본다.
+- 판정은 pi 가 함께 가져오는 `semver` 의 `satisfies` 로 한다 (새 npm 패키지를 더하지 않는다).
+- 결과 줄
+  - `PASS Node 22.23.4 → pi engines >=22.19.0`
+  - `FAIL Node 22.23.4 는 pi 1.6.0 의 engines ">=24.0.0" 를 만족하지 않습니다 → manifest/tools.lock.tsv 의 node 행도 올리세요`
+  - `engines` 가 없으면 `PASS pi engines 없음`, 받지 않은 패키지(dbhub 를 받지 않은 경우)는 `SKIP dbhub: 받지 않음` (둘 다 실패로 세지 않는다).
+- §2 표의 `pi` · `node` 행은 이미 계약 검사를 돈다. `dbhub` 행에 계약(`contract`)을 더한다.
+- 구현 (1단계, 2026-12-14): `pi-contract.mjs` 의 `enginesLines` · `npmPackage`, node 버전은 `readLock`, `semver` 는 번들 pi 의 것. `tests/upgrade-check/map.tsv` 의 `dbhub` 행에 `contract`. 단위 `tests/unit-upgrade.test.mjs`.
+- 실측 (2026-12-14, pi 1.5.0 · dbhub 1.5.0 · Node 22.23.4): `just contract` 에 `PASS Node 22.23.4 → pi engines >=22.19.0` · `PASS Node 22.23.4 → dbhub engines >=22.5.0`. pi `package.json` 만 `>=99.0.0` 으로 바꾼 임시 node_modules(나머지는 junction)에서 `FAIL Node 22.23.4 는 pi 1.5.0 의 engines ">=99.0.0" …` · 종료코드 1.
+
+### 8.3 C5 도구 이름 (C1 pi 계약 검사에 더함)
+
+- 모으는 곳: `agent/settings.json` · `agent/templates/settings.json` 의 `defaultTools`, `agent/agents/*.md` 머리말의 `tools:`. `tests/` 아래의 복사본은 보지 않는다.
+- 있어야 하는 곳 (둘 중 하나):
+  - pi 내장 도구 이름: 번들 pi 의 `dist/core/tools/index.js` 가 내보내는 `allToolNames` (C1 이 `buildSystemPrompt` 를 가져오는 방식과 같다).
+  - 이 저장소 extension 이 등록하는 도구: `agent/extensions/**` 의 `pi.registerTool({ name: "<이름>" … })` 을 소스에서 모은다 (지금 `background` 등). 목록은 손으로 적지 않는다.
+- 결과 줄
+  - `PASS 도구 이름 8개 (pi 내장 · extension)`
+  - `FAIL 도구 이름 find: agent/agents/scout.md 의 tools 에 있으나 pi 내장 도구에도 extension 도구에도 없습니다`
+- `agent/settings.json` 은 설치 · 개발 PC 에서 생성되는 파일이라 있을 때만 본다 (`agent/templates/settings.json` 은 늘 본다).
+- 구현 (2단계, 2026-12-14): `pi-contract.mjs` 의 `collectToolRefs` · `collectRegisteredTools` · `toolNameLines`. 단위 `tests/unit-upgrade.test.mjs`.
+- 실측 (2026-12-14, pi 1.5.0): `just contract` 에 `PASS 도구 이름 8개 (pi 내장 · extension)`. 임시 폴더의 `agent/agents/scout.md` 에 `search_web` 을 더하면 `FAIL 도구 이름 search_web: agent/agents/scout.md 의 tools 에 있으나 …` · 종료코드 1.
+
+### 8.4 설치본 업데이트에서 npm 패키지 폴더 바꿔 넣기
+
+- 이미 우리 설치가 있는 폴더에 복사할 때(업데이트 · 다시 설치), 이번 복사에 들어가는 npm 패키지 폴더 `vendor/pi` · `vendor/dbhub` 는 덮어쓰지 않고 바꿔 넣는다: 복사 직전에 설치본의 그 폴더를 지우고 새로 복사한다 (D1).
+  - 사용자가 고르지 않아 복사하지 않는 폴더는 건드리지 않는다 (지금처럼).
+  - `vendor/` 아래에는 사용자 파일이 없다 (`COPY_EXCLUDE` 의 사용자 파일은 모두 `agent/` 아래).
+- 화면: 새 작업 줄이나 문구를 더하지 않는다. 지금의 `파일 복사` 작업 안에서 한다. 지우기가 실패하면(실행 중인 pi 가 파일을 잡고 있는 경우 등) 지금의 복사 실패와 같게 멈추고 오류 줄을 보인다.
+- 끊겼을 때: 지우기 전에 설치 표시를 `partial` 로 쓰므로(지금 순서와 같다) 다음 실행이 이어서 복사한다.
+- 구현하면 `docs/tui-spec.md` §13 흐름 6 의 `파일 복사` 에 "npm 패키지 폴더는 바꿔 넣는다" 한 줄을 더한다 (흐름 · 문구는 바뀌지 않는다).
+- 테스트: `tests/installer-sandbox.sh` 의 업데이트 단계 앞에 설치본 `vendor/pi/node_modules/` 에 낡은 패키지 폴더 하나(`oxy-stale-test/package.json`)를 심고, 업데이트 뒤에 없어졌는지와 설치본 pi 가 `--version` 으로 실행되는지 본다. 고치기 전 코드에서 실패를 먼저 보인다.
+- 번들 폴더 자신에 복사하면(`cp` 가 `EINVAL` 로 실패하는 경우) 그 전에 번들의 npm 폴더를 지우지 않는다.
+- 구현 (3단계, 2026-12-14): `installer/system.mjs` `NPM_DIRS` · `copyBundle` (설치 표시 `partial` 을 쓴 뒤 · 복사 앞에서 지움). 단위 `tests/unit-tui.test.mjs` "파일 복사: vendor/pi · vendor/dbhub 는 지우고 새로 복사 …" — 고치기 전 `예전 pi 의 패키지 폴더가 남음` 으로 실패, 같은 폴더 막기를 빼면 `번들 자신의 vendor/pi 를 지움` 으로 실패. `tests/installer-sandbox.sh` 에 낡은 패키지 폴더 검사를 더했다. `docs/tui-spec.md` §13 에 한 줄.
+- 설치 흐름 실행 (2026-12-14): 고치기 전 코드로 돌린 실행이 여유 메모리 부족으로 중단됐다 (새 검사 앞에서 멈춤). 그래서 고치기 전 `FAIL` 은 설치 흐름이 아니라 단위 테스트로만 보였다.
+- 실측 (2026-12-15, HEAD 7065150 + 미커밋, pi 1.5.0 · Node 22.23.4, lock e4a80709acad224d): `just upgrade-check pi` 6개 검사 PASS — 위생 · 진행판, 단위 `# pass 120` `# fail 0`, pi 계약, 타입 검사, E2E, 설치 흐름 `설치 TUI 테스트 통과` 에 `PASS 업데이트: vendor/pi 를 바꿔 넣음 (예전 패키지 폴더 없음 · pi 실행)`. 결과 `tests/upgrade-check/results.jsonl` `"pass":true`. 앞선 실행 하나는 설치 흐름의 엄격한 게이트웨이 mock 이 `127.0.0.1:18099` `EADDRINUSE` 로 뜨지 못해 `게이트웨이 판정` 하나가 FAIL 했고, 포트가 빈 것을 확인한 다시 실행에서 통과했다 (코드 결함 아님).
+
+### 8.5 구현 순서와 확인 방법
+
+1. C4 Node 요구 버전 (§8.2) — 자동 검증: `just contract` 통과 · 단위 (`tests/unit-upgrade.test.mjs`) / 실측: 임시 복사본에서 pi `package.json` 의 `engines.node` 를 `>=99.0.0` 으로 바꾸면 `FAIL` · 종료코드 1
+2. C5 도구 이름 (§8.3) — 자동 검증: `just contract` 통과 · 단위 / 실측: 임시 복사본의 `agent/agents/scout.md` 에 없는 도구 이름을 넣으면 `FAIL` · 종료코드 1
+3. npm 패키지 폴더 바꿔 넣기 (§8.4) — 자동 검증: 단위 · `bash tests/installer-sandbox.sh` (낡은 파일 검사, 고치기 전 `FAIL` 을 먼저 보임) / 실측: 없음 (설치 흐름 sandbox 가 확인 방법)
+
+완료 조건: 모든 단계 + 지금 lock 으로 `just upgrade-check pi` 전체 통과 기록 (`tests/upgrade-check/results.jsonl`).
+담당: 1 · 2 는 검사 코드라 부모가 한다. 3 은 화면을 바꾸지 않는 `harness` 워크스페이스 코드(`installer/system.mjs`)라 넘길 때 담당을 정한다.
+
+### 8.6 범위 밖
+
+- pi 실제 버전 올리기 (이 절은 검사와 업데이트 방식만 고친다).
+- 설치본 업데이트를 구성요소 단위로 바꾸기 (번들 단위를 유지한다).
+- `runtime/node` 등 npm 이 아닌 폴더의 예전 파일 (중첩 `node_modules` 해석 문제가 없다).
+- 이벤트 처리 함수의 `any` 제거, 화면 자동 캡처 비교 (§6 과 같다).
+
+### 8.7 정할 것
+
+- 없음 (D1 · D2 는 2026-12-14 에 정함. 맨 위 결정된 사항)

@@ -3,10 +3,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { readLock } from "../installer/components.mjs";
 import { mapProblems, plan, readMap } from "./upgrade-check/map.mjs";
-import { collectApi, collectEvents, collectImports, declared, promptProblems } from "./upgrade-check/pi-contract.mjs";
+import { collectApi, collectEvents, collectImports, collectRegisteredTools, collectToolRefs, declared, enginesLines, promptProblems, toolNameLines } from "./upgrade-check/pi-contract.mjs";
 import { collectUsage, parseLine } from "./upgrade-check/tool-usage.mjs";
 import { changedSince, commandOf, fingerprints, gateProblem, lockId, resultLine } from "./upgrade-check/run.mjs";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -105,6 +105,60 @@ test("pi 계약: prompt-trim 이 읽는 `- Additional docs:` 줄 · docs 섹션�
   assert.equal(bad.length, 2);
   assert.match(bad[0], /Additional docs/);
   assert.match(bad[1], /docs 가 없다 \(있는 것: tools\)/);
+});
+
+test("pi 계약 C4: 번들 Node 가 npm 패키지의 engines.node 를 만족하는지 (§8.2)", async () => {
+  const { default: semver } = await import(pathToFileURL(join(root, "vendor", "pi", "node_modules", "semver", "index.js")).href);
+  const got = enginesLines("22.23.4", [
+    { label: "pi", version: "1.5.0", engines: ">=22.19.0", present: true },
+    { label: "pi", version: "1.6.0", engines: ">=24.0.0", present: true },
+    { label: "dbhub", version: "1.5.0", engines: undefined, present: true },
+    { label: "dbhub", present: false },
+  ], semver.satisfies);
+  assert.deepEqual(got, [
+    "PASS Node 22.23.4 → pi engines >=22.19.0",
+    "FAIL Node 22.23.4 는 pi 1.6.0 의 engines \">=24.0.0\" 를 만족하지 않습니다 → manifest/tools.lock.tsv 의 node 행도 올리세요",
+    "PASS dbhub engines 없음",
+    "SKIP dbhub: 받지 않음",
+  ]);
+});
+
+test("pi 계약 C5: defaultTools · subagent tools 의 도구 이름을 모은다 (§8.3)", () => {
+  const refs = collectToolRefs({
+    settings: [{ file: "agent/settings.json", text: `{ "shellPath": "x", "defaultTools": ["read", "grep"] }` }],
+    agents: [
+      { file: "agent/agents/scout.md", text: "---\nname: scout\ntools: read, grep, find\n---\ntools: not-this\n" },
+      { file: "agent/agents/plain.md", text: "---\nname: plain\n---\n" },
+    ],
+  });
+  assert.deepEqual(refs, [
+    { name: "read", where: "agent/settings.json 의 defaultTools" },
+    { name: "grep", where: "agent/settings.json 의 defaultTools" },
+    { name: "read", where: "agent/agents/scout.md 의 tools" },
+    { name: "grep", where: "agent/agents/scout.md 의 tools" },
+    { name: "find", where: "agent/agents/scout.md 의 tools" },
+  ]);
+});
+
+test("pi 계약 C5: extension 이 등록하는 도구 이름을 소스에서 모은다", () => {
+  const got = collectRegisteredTools([
+    `pi.registerTool({\n    name: "flow_plan",\n    label: "Task plan",`,
+    `      pi.registerTool({ name: 'subagent', label: "Subagent" });\n registerToolRows(pi, a, b);`,
+  ]);
+  assert.deepEqual([...got], ["flow_plan", "subagent"]);
+});
+
+test("pi 계약 C5: pi 내장에도 extension 에도 없는 도구 이름은 FAIL", () => {
+  const refs = [
+    { name: "read", where: "agent/settings.json 의 defaultTools" },
+    { name: "background", where: "agent/agents/worker.md 의 tools" },
+    { name: "find", where: "agent/agents/scout.md 의 tools" },
+    { name: "find", where: "agent/agents/reviewer.md 의 tools" },
+  ];
+  assert.deepEqual(toolNameLines(refs, new Set(["read", "find"]), new Set(["background"])), ["PASS 도구 이름 3개 (pi 내장 · extension)"]);
+  assert.deepEqual(toolNameLines(refs, new Set(["read"]), new Set(["background"])), [
+    "FAIL 도구 이름 find: agent/agents/scout.md 의 tools · agent/agents/reviewer.md 의 tools 에 있으나 pi 내장 도구에도 extension 도구에도 없습니다",
+  ]);
 });
 
 // ---------------------------------------------------------------- 도구 확인: skill 본문의 하위 명령 · 옵션 (§3 C3)

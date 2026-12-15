@@ -20,6 +20,6 @@ chromium	hygiene unit tools installer	-
 chrome	hygiene unit tools	-
 usql	hygiene unit tools e2e installer	-
 sqlcl	hygiene unit tools installer	실제 Oracle 연결 (있을 때)
-dbhub	hygiene unit e2e installer	-
+dbhub	hygiene unit contract e2e installer	-
 d2coding	hygiene unit installer	기호 1칸 확인 캡처 mintty · WT
 oxy-tui	hygiene unit rust installer	바뀐 화면의 mintty 80×24 캡처
