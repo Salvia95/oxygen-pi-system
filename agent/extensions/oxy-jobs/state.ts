@@ -111,16 +111,18 @@ export function clipResult(s: string | undefined | null): string | null {
 
 /**
  * 변경이 생기면 상태 파일을 다시 쓴다. 변경은 minGapMs(기본 250ms = 초당 4번) 간격으로 묶고,
- * 변경이 없어도 heartbeatMs(기본 5초)마다 updatedAt 을 갱신해 모니터가 pi 가 살아 있는지 알 수 있게 한다.
+ * 마지막으로 쓴 뒤 heartbeatMs(기본 5초) 동안 변경이 없으면 다시 써서 updatedAt 을 갱신해 모니터가 pi 가 살아 있는지 알 수 있게 한다.
+ * heartbeat 는 쓸 때마다 다시 센다: 파일이 heartbeatMs 보다 오래 묵지 않고, 변경 직후 덧쓰지 않는다.
  */
 export class StateWriter {
   readonly file: string;
   private timer: ReturnType<typeof setTimeout> | null = null;
-  private beat: ReturnType<typeof setInterval> | null = null;
+  private beat: ReturnType<typeof setTimeout> | null = null;
   private lastWrite = 0;
   private stopped = false;
   private snapshot: () => any;
   private minGapMs: number;
+  private heartbeatMs: number;
 
   /** fileName: 같은 실행 폴더에 다른 상태 파일을 쓸 때 (oxy-monitor 의 live.json) */
   constructor(runDir: string, snapshot: () => any, opts: { minGapMs?: number; heartbeatMs?: number; fileName?: string } = {}) {
@@ -128,9 +130,16 @@ export class StateWriter {
     this.file = join(runDir, opts.fileName ?? "state.json");
     this.snapshot = snapshot;
     this.minGapMs = opts.minGapMs ?? 250;
-    const hb = opts.heartbeatMs ?? 5000;
-    if (hb > 0) { this.beat = setInterval(() => this.flush(), hb); this.beat.unref?.(); }
+    this.heartbeatMs = opts.heartbeatMs ?? 5000;
     this.flush();
+  }
+
+  /** 마지막으로 쓴 때부터 heartbeatMs 뒤에 다시 쓰도록 맞춘다 */
+  private armBeat(): void {
+    if (this.beat) { clearTimeout(this.beat); this.beat = null; }
+    if (this.stopped || this.heartbeatMs <= 0) return;
+    this.beat = setTimeout(() => { this.beat = null; this.flush(); }, this.heartbeatMs);
+    this.beat.unref?.();
   }
 
   /** 변경 알림: 곧(최대 minGapMs 뒤) 다시 쓴다 */
@@ -146,12 +155,13 @@ export class StateWriter {
     if (this.timer) { clearTimeout(this.timer); this.timer = null; }
     this.lastWrite = Date.now();
     try { writeAtomic(this.file, JSON.stringify(this.snapshot(), null, 1)); } catch { /* 모니터용 부가 기능: 실패해도 작업은 계속 */ }
+    this.armBeat();
   }
 
   /** 마지막으로 closed=true 를 쓰고 멈춘다 */
   close(): void {
     if (this.stopped) return;
-    if (this.beat) { clearInterval(this.beat); this.beat = null; }
+    if (this.beat) { clearTimeout(this.beat); this.beat = null; }
     try {
       const s = this.snapshot();
       writeAtomic(this.file, JSON.stringify({ ...s, closed: true, updatedAt: Date.now() }, null, 1));

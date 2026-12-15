@@ -244,6 +244,35 @@ test("oxy-jobs 상태 파일: 실행 폴더 · 스냅샷 · 묶어 쓰기 · 종
   } finally { rmSync(jobsDir, { recursive: true, force: true }); }
 });
 
+// heartbeat 는 마지막으로 쓴 때부터 센다: 고정 주기면 변경 직후 바로 덧쓰거나, 모니터 쪽 검사(rpc-jobs liveHeartbeat)가 주기 위상에 따라 실패한다
+test("oxy-jobs 상태 파일: heartbeat 는 마지막으로 쓴 뒤 heartbeatMs 동안 조용할 때 쓴다", async () => {
+  const { StateWriter } = await import("../agent/extensions/oxy-jobs/state.ts");
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "oxy-beat-"));
+  const at: number[] = [];
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  try {
+    const sw = new StateWriter(dir, () => { at.push(Date.now()); return { n: at.length }; }, { minGapMs: 0, heartbeatMs: 400 });
+    await sleep(250);
+    sw.changed();                                                   // 만든 뒤 0.25초에 변경 → 바로 쓴다
+    await sleep(30);
+    assert.equal(at.length, 2);
+    await sleep(250);                                               // 만든 때부터 0.53초: 고정 주기였다면 0.4초에 이미 썼다
+    assert.equal(at.length, 2, `변경을 쓴 뒤 0.4초가 안 됐는데 heartbeat 가 썼다 (간격 ${at[2] - at[1]}ms)`);
+    await sleep(300);                                               // 변경을 쓴 뒤 0.4초가 지났다
+    assert.equal(at.length, 3);
+    assert.ok(at[2] - at[1] >= 380, `heartbeat 간격 ${at[2] - at[1]}ms`);
+    await sleep(450);                                               // 조용하면 계속 heartbeatMs 마다
+    assert.equal(at.length, 4);
+    const n = at.length;
+    sw.close();
+    await sleep(500);
+    assert.equal(at.length, n + 1);                                 // close 의 마지막 한 번 뒤로는 쓰지 않는다
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("oxy-jobs 중지: Git Bash 작업의 손자 프로세스까지 끝나고 출력이 닫힌다", { skip: process.platform !== "win32" || !existsSyncTop("C:/Program Files/Git/bin/bash.exe") }, async () => {
   const { bashJobScript, bashKiller } = await import("../agent/extensions/oxy-jobs/manager.ts");
   const { spawn } = await import("node:child_process");
