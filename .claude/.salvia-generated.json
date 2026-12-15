@@ -1,14 +1,14 @@
 {
   "files": {
-    ".claude/agents/architecture-reviewer.md": "f2ef6085f7be067e0ef9999423cf7bf84e4a8ba445e3699ac3bc6ee74baa5c7e",
-    ".claude/agents/cli-harness-explorer.md": "ff091064ed7f79e61eac94a73c377681fff17bce88e7be65cc801744adaa17f5",
-    ".claude/agents/cli-harness-implementer.md": "0c7546d7a96159129e459201963b223f88ffde4b75d30cecb18017620ccd65de",
-    ".claude/agents/cli-harness-reviewer.md": "ed80838bd5b24425f5eb705b86f09c43d02917acfcca43310294424527ff14df",
-    ".claude/agents/cli-oxy-tui-explorer.md": "663bfdc5d9e390b6a420949949d1106706b784b194069994c4909a5bad9e64c9",
-    ".claude/agents/cli-oxy-tui-implementer.md": "447f451929beeb3642480c6f6fe8b942c391ccf028d9e569dd08cf1e26ff639b",
-    ".claude/agents/cli-oxy-tui-reviewer.md": "c7f7b281c1b354393442897863d3927e3f9e23b4a3da0619325f74bbeeafb946",
-    ".claude/agents/scm-manager.md": "7ce156b71161f1784ed1b50a0f3555cbc273030981934d81b369f733ae1a03ff",
-    ".claude/agents/security-reviewer.md": "994acf6602423a6776b857927fa22ee9fb17555288eb5377635cab143da82926",
+    ".claude/agents/architecture-reviewer.md": "7a7ed320e8894a7262d49d75a9e94793606d7ee6d94ecf63e22c46d7cdf9e082",
+    ".claude/agents/cli-harness-explorer.md": "f085425df62aff82dd6b587059e6cbc071929e121ed5ce1dc5c41b33bf878922",
+    ".claude/agents/cli-harness-implementer.md": "8fd77fecf1db05b0704b01f77245d231caeb4c4c05677b7fbd1ef897b7c04cd6",
+    ".claude/agents/cli-harness-reviewer.md": "081a641ef5dc502a577a3528f0b65931c3c2278ddf616187091f9d2fa95c521c",
+    ".claude/agents/cli-oxy-tui-explorer.md": "9dc3562a964687c04513b3c9db9a677c389ac31a8b96428fccff1fdbe8d6e347",
+    ".claude/agents/cli-oxy-tui-implementer.md": "da9795ea8caf3eec6491aa363c9da36abeb1a1d7edfa9103048a4c5a742e7229",
+    ".claude/agents/cli-oxy-tui-reviewer.md": "89a59f4c7e5b00e27b0a7577fd45e3cf849234a9d872d83adb645a4fa05e394d",
+    ".claude/agents/scm-manager.md": "c38164f67a2348d41e914e67655c6e19c86e319d90fd0468c997e88f4b5b811f",
+    ".claude/agents/security-reviewer.md": "8a8eb0436b7404c8447045e5f05745a3ef58e6f0362e7e1c6b76c2435da42156",
     ".claude/hooks/salvia-bootstrap.sh": "157cae659f90c1969abd0be29cad228789742457da62ea7828accc09abeced63",
     ".claude/rules/salvia-agents.md": "48d0ee09bfaa9e3306a5bf5fea1b48e0d5fc7c7f3d24fd22b82d6744868afa0d"
   },

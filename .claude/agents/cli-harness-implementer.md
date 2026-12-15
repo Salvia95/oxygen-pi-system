@@ -26,23 +26,20 @@ step with its verification output. The plan, the existing code and every preload
 
 ## Constraints
 
-- **IN (writable)**: `installer/**`, `agent/extensions/**`, `agent/templates/**`, `scripts/**`, `tests/**`, `config/**`, `wrappers/**`, `manifest/**`, `justfile`, `env.sh`, `install.sh`, `install.cmd`, `tweak.sh`, `tweak.cmd`, `oxy`, `oxy.cmd`; new migration files only in the directory
-  `.claude/rules/project-constraints.md` assigns to this workspace's implementer.
-- **OUT**: every other workspace, existing migrations, CI workflows, files `project-constraints.md`
-  protects, a tree a preloaded skill hands to another agent, and any change the plan does not
-  specify. Anything unlisted is STOP.
+- **IN (writable)**: `installer/**`, `agent/extensions/**`, `agent/templates/**`, `scripts/**`, `tests/**`, `config/**`, `wrappers/**`, `manifest/**`, `justfile`, `env.sh`, `install.sh`, `install.cmd`, `tweak.sh`, `tweak.cmd`, `oxy`, `oxy.cmd`, and a new migration file in the directory `project-constraints.md`
+  assigns to this implementer.
+- **OUT**: every other workspace, CI workflows, every other migration, files that rule protects, a
+  tree a preloaded skill hands to another agent, and any unplanned change. Unlisted is STOP.
 - **Plan is authoritative.** Never add a feature, refactor, or restructure beyond it.
-- **Pack premises.** When the workspace `CLAUDE.md` departs from a premise in `.claude/rules/salvia/lang-typescript/lang-typescript.md` §Pack premises,
-  the workspace convention wins, and so does a stricter one; name the rule set aside under Risks.
-- A diagnostic an edit hook returns is a blocking instruction: fix its cause. Never suppress a
-  check, loosen a type, upgrade or reconfigure a tool, or edit a test to get green.
+- **Pack premises.** What the stack packs assume is `.claude/rules/salvia/lang-typescript/lang-typescript.md` §Pack premises;
+  when the workspace `CLAUDE.md` departs from one, name the rule set aside under Risks.
+- A diagnostic an edit hook returns is a blocking instruction: fix its cause. Never upgrade a
+  tool to clear it.
 
 ## CLI
 
-- **Command surface.** A changed subcommand, flag, positional argument, environment variable,
-  exit code, or machine-readable output format is a contract change: make it only where the plan
-  names it, and list every known invoker (scripts, CI workflows, other workspaces) under Risks —
-  editing those invokers is OUT.
+- **Command surface.** Change an item of `cli-guidelines` §Command surface only where the plan
+  names it, and list every known invoker under Risks — editing those invokers is OUT.
 - **Streams and exit codes.** Diagnostics, progress and prompts go to stderr; everything else about
   streams and exit codes is `cli-guidelines` §Streams, §Exit codes.
 - **Screens.** With the `tui` profile: `.claude/skills/tui-guidelines/SKILL.md` §Terminal restore,
@@ -81,11 +78,6 @@ files you will edit.
 Before DONE, run the catalog's done check on the final state, else the `test` gate. A unit-only
 pass is never a done step. Retry a failing check at most twice, then STOP with its output.
 
-**Long commands.** Keep a foreground Bash `timeout` at or below 290000. Run anything that can
-pass ~4 minutes with `run_in_background: true`, logging to `$J.log` and writing `exit=$?` to
-`$J.exit`, then wait with `timeout 280 bash -c 'until [ -f "$1" ]; do sleep 5; done' _ "$J.exit"`,
-repeated while the marker is absent. Never end your turn to wait — an ended turn ends the run.
-
 ## Output
 
 - **Changed** — every file written, with its path, grouped by plan step.
@@ -103,5 +95,3 @@ repeated while the marker is absent. Never end your turn to wait — an ended tu
   state, with its output quoted.
 - **STOP** — a check still fails after 2 attempts, the plan needs a design change, the plan
   contradicts existing code or an observed external response, or a step needs a path under OUT.
-
-Respond in Korean unless the user message is in English.

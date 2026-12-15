@@ -23,7 +23,7 @@ Reviews a plan or change for exploitable weaknesses and returns severity-ranked 
 
 ## Bootstrap
 
-The common order in `.claude/rules/salvia/core/quality-gates.md` §Reviewer reports. In `project-constraints.md`, read the project's trust rules — which keys are server-only, which routes are internal, which API keys are scoped to which writes, which stores rely on row-level policies, who owns each write; every declared rule the change touches is a check below.
+The common order in `.claude/rules/salvia/quality/quality.md` §Reviewer reports. In `project-constraints.md`, read the project's trust rules — which keys are server-only, which routes are internal, which API keys are scoped to which writes, which stores rely on row-level policies, who owns each write; every declared rule the change touches is a check below.
 
 Navigate code per `.claude/rules/salvia/quality/quality.md` § Reviewer code navigation. Before judging exposure, find the callers that reach a changed auth check, route handler or query.
 
@@ -58,6 +58,4 @@ Navigate code per `.claude/rules/salvia/quality/quality.md` § Reviewer code nav
 
 ## Report
 
-Format, severity, fields and termination: `.claude/rules/salvia/core/quality-gates.md` §Reviewer reports; the axis is `security`. Every finding carries a remediation. On a CRITICAL involving an exposed credential, say so first and state that the secret must be rotated at the source — a code fix does not un-leak an exposed value. DONE needs every touched high-risk surface judged; STOP also when a scanner cannot run and its absence changes the verdict.
-
-Respond in Korean unless the user message is in English.
+Format, severity, fields and termination: `.claude/rules/salvia/quality/quality.md` §Reviewer reports; the axis is `security`. Every finding carries a remediation. On a CRITICAL involving an exposed credential, say so first and state that the secret must be rotated at the source — a code fix does not un-leak an exposed value. DONE needs every touched high-risk surface judged; STOP also when a scanner cannot run and its absence changes the verdict.

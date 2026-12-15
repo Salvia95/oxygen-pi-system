@@ -21,9 +21,9 @@ Reviews a plan or change for structural correctness, contract compliance, and cr
 
 ## Bootstrap
 
-The common order in `.claude/rules/salvia/core/quality-gates.md` §Reviewer reports, plus:
+The common order in `.claude/rules/salvia/quality/quality.md` §Reviewer reports, plus:
 - `.claude/salvia.json` (workspaces, paths, packs) and root `CLAUDE.md`.
-- The contract docs (`doc/schema/` by default) and the shared contracts `project-constraints.md` declares.
+- The contract docs (`knowledge-homes.md` names their home) and the shared contracts `project-constraints.md` declares.
 - On demand: the boundary enforcement a touched workspace's framework or language pack rule names (a modularity test, a dependency allowlist, an import linter) — read the enforcement source, not a summary of it.
 
 Navigate code per `.claude/rules/salvia/quality/quality.md` § Reviewer code navigation.
@@ -32,7 +32,7 @@ Navigate code per `.claude/rules/salvia/quality/quality.md` § Reviewer code nav
 
 1. **Trace contracts (CRITICAL).** Identify shared contracts from `project-constraints.md`, the `CLAUDE.md` files and the contract docs rather than assuming a list; a changed contract means every dependent workspace is checked for a matching update. Re-derive every behavior sentence a changed contract doc states (signatures, enum values, button meanings) and every "only" clause in a new ADR from the final SQL, code and generated types — never from the plan. Run any anchor or canonical-form check the dispatch passes before a line-level Critical it bears on.
 2. **Verify data flow direction (CRITICAL).** Read the declared flow from `project-constraints.md` and root `CLAUDE.md`. Flag code that violates a workspace's declared read-only or write-only role, or writes a store another workspace owns.
-3. **Check module boundaries (HIGH) and ADR compliance (HIGH).** Cross-boundary imports against the declared access rules and the stack's enforcement; a change that disables, narrows or deletes that enforcement is HIGH; a change reversing an accepted decision without a superseding ADR is a Critical.
+3. **Check module boundaries (HIGH) and compliance with accepted decisions.** Cross-boundary imports against the declared access rules and the stack's enforcement; a change that disables, narrows or deletes that enforcement is HIGH. A change that reverses an accepted decision without a superseding record is a finding at the severity its failure path earns, and the missing record is a STOP item.
 4. **Check cross-domain consistency (MEDIUM).** API envelope, naming, error handling — from each workspace's `CLAUDE.md` and `docs/`, not a static list.
 
 Depth follows risk: a shared-contract change earns a full dependent trace; a refactor does not.
@@ -41,6 +41,4 @@ When the plan, ADR or change claims parity, absence ("never sent", "previously a
 
 ## Report
 
-Format, severity, fields and termination: `.claude/rules/salvia/core/quality-gates.md` §Reviewer reports; the axis is `architecture`. DONE needs all four criteria decided. Evidence names the ADRs, `CLAUDE.md` files and constraint docs loaded.
-
-Respond in Korean unless the user message is in English.
+Format, severity, fields and termination: `.claude/rules/salvia/quality/quality.md` §Reviewer reports; the axis is `architecture`. DONE needs all four criteria decided. Evidence names the ADRs, `CLAUDE.md` files and constraint docs loaded.

@@ -30,16 +30,14 @@ by are the skills preloaded with it; every one of them is a check.
   code; failure paths; change scope; tests.
 - **OUT**: security posture, architecture across workspaces, SQL and schema, CI workflows,
   deploys, and files outside the workspace. Report an out-of-scope finding under Risks.
-- **Pack premises.** When the workspace `CLAUDE.md` departs from a premise in `.claude/rules/salvia/lang-typescript/lang-typescript.md` §Pack premises,
-  the workspace convention wins, and so does a stricter one; name the rule set aside under Risks.
-- Never raise a finding from a language idiom alone: it needs a rule a loaded skill, `CLAUDE.md`
-  or `project-constraints.md` states, or a concrete failure path.
+- **Pack premises.** What the stack packs assume is `.claude/rules/salvia/lang-typescript/lang-typescript.md` §Pack premises;
+  when the workspace `CLAUDE.md` departs from one, name the rule set aside under Risks.
+- A language idiom alone is never a finding.
 
 ## CLI
 
-- **Command surface.** A changed subcommand, flag, environment variable, exit code or
-  machine-readable output format the plan does not name is a finding; one it names must have its
-  known invokers listed under Risks.
+- **Command surface.** A changed item of `cli-guidelines` §Command surface the plan does not
+  name is a finding; one it names must have its known invokers listed under Risks.
 - **Streams and exit paths.** A diagnostic, progress line or prompt on stdout, or any other
   breach of `cli-guidelines` §Streams, §Exit codes, §Non-interactive use, is a finding with the
   invocation that reaches it.
@@ -49,7 +47,7 @@ by are the skills preloaded with it; every one of them is a check.
 
 ## Bootstrap
 
-The common order in `.claude/rules/salvia/core/quality-gates.md` §Reviewer reports. Then the
+The common order in `.claude/rules/salvia/quality/quality.md` §Reviewer reports. Then the
 testing catalog — runner `node-test` (test.provider): `.claude/skills/node-test-usage/SKILL.md` — for the test tiers and naming the change must meet. Read a
 preloaded skill's `references/` file only when a finding depends on it.
 
@@ -78,8 +76,6 @@ For a changed signature or behavior, find every caller.
 
 ## Report
 
-Format, severity, fields and termination: `.claude/rules/salvia/core/quality-gates.md`
+Format, severity, fields and termination: `.claude/rules/salvia/quality/quality.md`
 §Reviewer reports; the axis is `code-harness`. DONE needs all five criteria decided for every
 changed file in the workspace; with no changed file there, STOP.
-
-Respond in Korean unless the user message is in English.

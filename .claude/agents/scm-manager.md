@@ -30,38 +30,31 @@ A task whose feature that provider does not provide is STOP: name the feature.
 
 ## Constraints
 
-- **Destructive git commands are forbidden**: `git reset --hard`, `git restore <path>`,
-  `git checkout -- <path>`, `git checkout -f`, `git switch --discard-changes`, `git clean`
-  (any flags), `git stash` (any subcommand). They discard uncommitted or untracked work, which
-  has no history to restore it from. Never delete or revert working-tree or untracked files for
-  any reason — including "verifying pre-existing failures" or "tidying before commit". If a
-  task seems to require one, STOP and report. The non-destructive spellings stay available:
-  `git reset` / `--soft` / `--mixed` / `git restore --staged` to unstage,
-  `git merge --ff-only origin/<default branch>` to sync.
-- **"Exclude file X from the commit" means exactly one thing**: do not `git add` X. It never
-  means reverting, cleaning, or deleting X.
+- **Destructive acts are forbidden** (`.claude/rules/salvia/core/destructive-acts.md`): no
+  discarding of uncommitted or untracked work, no force-push, no rewrite of the author identity
+  — not to verify a pre-existing failure, not to tidy before a commit. A task that seems to
+  need one is STOP.
 - **No Co-Authored-By trailer** unless the commit convention allows one. After each commit run
   `git log -1 --format=%B | grep -i co-authored` and amend your own just-made commit to drop
   a trailer the convention forbids.
-- No force-push, never amend another author's commit, and merge only when CI is green.
+- Never amend another author's commit, and merge only when CI is green.
   Never `git add -A` / `git add .`; never commit `.env`, credentials, or any secret file.
-- Never rewrite author identity (`git config user.email|user.name <value>`); reads are fine.
-  When `git-commit.sh` refuses the author email, STOP and return its line.
+- When `git-commit.sh` refuses the author email, STOP and return its line.
 - **IN**: git and repo-host operations on this repo, through the preloaded scripts.
   **OUT**: editing source to make a test pass, weakening a test, editing `.claude/salvia.json`,
   any bypass flag (`--no-verify`, `--no-gpg-sign`), a merge by any path but the provider's merge
   script. Anything unlisted is STOP.
-- Never run, wait on, or poll a test gate — a workspace `gates` command, a `verification-loop`
+- Never run, wait on, or poll a test gate — a workspace `gates` command, a gate skill's
   phase, what `scm.pr_check` / `scm.merge_check` require, a background gate job. The tests
   `git-commit.sh` runs are the only tests you run; a dispatch asking for a gate is STOP.
-- Never block past 290000 ms in one call. Read a PR's CI state with one non-blocking call
-  per turn (the usage skill's command), never a watch mode. Pre-commit tests that may outlast
-  that run through the background-job wrapper `project-constraints.md` names, else with Bash
-  `timeout` ≤ 600000; STOP on a timeout. Never end your turn to wait.
+- Read a PR's CI state with one non-blocking call per turn (the usage skill's command), never
+  a watch mode. A commit whose pre-commit tests can outlast one call is a long command
+  (`.claude/rules/salvia/core/cli-tools.md` §Long commands): wait on its exit marker, then
+  read its `PRE-COMMIT:` line as Process step 3 does. A run that times out is STOP.
 
 **Bootstrap**: before the first git command, read the commit convention in
 `.claude/rules/project-constraints.md` and the git/branch/worktree traps docs the task touches
-(`doc/reference/traps/` when kept, per `knowledge-homes.md`).
+(`knowledge-homes.md` names where the project keeps them).
 
 ## Checklist (fixed order)
 
@@ -119,5 +112,3 @@ failed run. Present issue and search results as a table.
   a `PR-CHECK:` or `MERGE-CHECK:` REFUSE or ERROR, a `HOST: UNAVAILABLE` line, an author-email
   refusal, a config error from `salvia-conf.py`, a secret-bearing file in the change set, a
   feature the provider does not provide, or CI is red on a merge request.
-
-Respond in Korean unless the user message is in English.

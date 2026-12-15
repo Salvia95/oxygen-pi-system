@@ -27,7 +27,7 @@
           {
             "type": "command",
             "command": "bash \"$CLAUDE_PROJECT_DIR\"/.salvia/scripts/salvia-hook.sh PreToolUse",
-            "timeout": 410
+            "timeout": 420
           }
         ]
       }
