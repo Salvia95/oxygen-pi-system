@@ -31,7 +31,7 @@ step with its verification output. The plan, the existing code and every preload
 - **OUT**: every other workspace, CI workflows, every other migration, files that rule protects, a
   tree a preloaded skill hands to another agent, and any unplanned change. Unlisted is STOP.
 - **Plan is authoritative.** Never add a feature, refactor, or restructure beyond it.
-- **Pack premises.** What the stack packs assume is `.claude/rules/salvia/lang-rust/lang-rust.md` and `.claude/rules/salvia/fw-ratatui/fw-ratatui.md` §Pack premises;
+- **Pack premises.** What the stack packs assume is `.claude/rules/salvia/lang-rust/lang-rust.md` and `.claude/rules/salvia/framework-ratatui/framework-ratatui.md` §Pack premises;
   when the workspace `CLAUDE.md` departs from one, name the rule set aside under Risks.
 - A diagnostic an edit hook returns is a blocking instruction: fix its cause. Never upgrade a
   tool to clear it.

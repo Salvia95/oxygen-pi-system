@@ -31,7 +31,7 @@ below is the workspace path (`.` for the repo root).
   relevant to the workspace.
 - **OUT**: every other workspace in `.claude/salvia.json`, CI workflows, and what the domain
   section below takes out of IN. Anything unlisted is STOP.
-- **Pack premises.** What the stack packs assume is `.claude/rules/salvia/lang-rust/lang-rust.md` and `.claude/rules/salvia/fw-ratatui/fw-ratatui.md` §Pack premises;
+- **Pack premises.** What the stack packs assume is `.claude/rules/salvia/lang-rust/lang-rust.md` and `.claude/rules/salvia/framework-ratatui/framework-ratatui.md` §Pack premises;
   when the workspace `CLAUDE.md` departs from one, name the rule set aside under Risks.
 
 ## CLI scope

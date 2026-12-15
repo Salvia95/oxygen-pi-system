@@ -1,0 +1,40 @@
+{
+  "files": {
+    ".claude/agents/architecture-reviewer.md": "7a7ed320e8894a7262d49d75a9e94793606d7ee6d94ecf63e22c46d7cdf9e082",
+    ".claude/agents/cli-harness-explorer.md": "f085425df62aff82dd6b587059e6cbc071929e121ed5ce1dc5c41b33bf878922",
+    ".claude/agents/cli-harness-implementer.md": "8fd77fecf1db05b0704b01f77245d231caeb4c4c05677b7fbd1ef897b7c04cd6",
+    ".claude/agents/cli-harness-reviewer.md": "081a641ef5dc502a577a3528f0b65931c3c2278ddf616187091f9d2fa95c521c",
+    ".claude/agents/cli-oxy-tui-explorer.md": "9dc3562a964687c04513b3c9db9a677c389ac31a8b96428fccff1fdbe8d6e347",
+    ".claude/agents/cli-oxy-tui-implementer.md": "da9795ea8caf3eec6491aa363c9da36abeb1a1d7edfa9103048a4c5a742e7229",
+    ".claude/agents/cli-oxy-tui-reviewer.md": "89a59f4c7e5b00e27b0a7577fd45e3cf849234a9d872d83adb645a4fa05e394d",
+    ".claude/agents/scm-manager.md": "c38164f67a2348d41e914e67655c6e19c86e319d90fd0468c997e88f4b5b811f",
+    ".claude/agents/security-reviewer.md": "8a8eb0436b7404c8447045e5f05745a3ef58e6f0362e7e1c6b76c2435da42156",
+    ".claude/hooks/salvia-bootstrap.sh": "157cae659f90c1969abd0be29cad228789742457da62ea7828accc09abeced63",
+    ".claude/rules/salvia-agents.md": "48d0ee09bfaa9e3306a5bf5fea1b48e0d5fc7c7f3d24fd22b82d6744868afa0d"
+  },
+  "mcp_added": {
+    "salvia-decisions": {
+      "args": [
+        "-X",
+        "utf8",
+        ".salvia/packs/docs/skills/decision-records/scripts/decision_mcp.py"
+      ],
+      "command": "python3"
+    },
+    "salvia-git": {
+      "args": [
+        "-X",
+        "utf8",
+        ".salvia/packs/core/mcp/salvia_git.py"
+      ],
+      "command": "python3"
+    }
+  },
+  "mcp_enabled": [
+    "salvia-git",
+    "salvia-decisions"
+  ],
+  "settings_added": {
+    "autoMemoryEnabled": false
+  }
+}

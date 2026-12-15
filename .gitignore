@@ -44,7 +44,7 @@
 /.claude/rules/salvia/core
 /.claude/rules/salvia/docs
 /.claude/rules/salvia/domain-cli
-/.claude/rules/salvia/fw-ratatui
+/.claude/rules/salvia/framework-ratatui
 /.claude/rules/salvia/lang-rust
 /.claude/rules/salvia/lang-typescript
 /.claude/rules/salvia/quality

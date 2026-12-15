@@ -31,7 +31,7 @@ by are the skills preloaded with it; every one of them is a check.
   code; failure paths; change scope; tests.
 - **OUT**: security posture, architecture across workspaces, SQL and schema, CI workflows,
   deploys, and files outside the workspace. Report an out-of-scope finding under Risks.
-- **Pack premises.** What the stack packs assume is `.claude/rules/salvia/lang-rust/lang-rust.md` and `.claude/rules/salvia/fw-ratatui/fw-ratatui.md` §Pack premises;
+- **Pack premises.** What the stack packs assume is `.claude/rules/salvia/lang-rust/lang-rust.md` and `.claude/rules/salvia/framework-ratatui/framework-ratatui.md` §Pack premises;
   when the workspace `CLAUDE.md` departs from one, name the rule set aside under Risks.
 - A language idiom alone is never a finding.
 
