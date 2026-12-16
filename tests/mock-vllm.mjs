@@ -133,6 +133,9 @@ const SCENARIOS = {
   "bash-timeout": [bash(`sleep ${process.env.MOCK_TSLEEP ?? "43"}; echo never-printed`), { text: "after-timeout" }],
   "bash-clamp": [{ tool: "bash", args: { command: `sleep ${process.env.MOCK_TSLEEP ?? "43"}; echo never-printed`, timeout: 9999 } }, { text: "after-clamp" }],
   "bash-lower": [{ tool: "bash", args: { command: `sleep ${process.env.MOCK_TSLEEP ?? "43"}; echo never-printed`, timeout: 2 } }, { text: "after-lower" }],
+  // 주기 점검 (docs/job-lifecycle-spec.md §8 단계 6): sub-limit = 자식이 표식 sleep 을 오래 돌리는 subagent (짧은 총 시간 한도가 끝낸다) · bg-idle = 출력 없이 몇 초 걸리는 background (무출력 알림)
+  "sub-limit": [{ tool: "subagent", args: { agent: "scout", task: "scenario:env-sleep long", level: "light", wait: false } }, { text: "Delegated; waiting." }],
+  "bg-idle": [{ tool: "background", args: { action: "start", command: "echo idle-start; sleep 5; echo idle-done" } }, { text: "Waiting for the quiet job." }],
   "sub-keys": [{ tool: "subagent", args: { agent: "scout", task: "scenario:env-keys look", level: "light" } }],
   // 여러 연결: deep 은 Claude 연결로 (E2E 가 llm.json 에 연결 claude 를 더한 뒤)
   "sub-claude": [{ tool: "subagent", args: { tasks: [{ agent: "scout", task: "claude-task review", level: "deep" }, { agent: "scout", task: "scenario:env vllm-task", level: "light" }] } }],

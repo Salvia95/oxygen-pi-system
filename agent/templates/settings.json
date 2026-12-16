@@ -7,6 +7,7 @@
     "reserveTokens": 49152,
     "keepRecentTokens": 20000
   },
+  "httpIdleTimeoutMs": 300000,
   "retry": {
     "enabled": true,
     "maxRetries": 3,

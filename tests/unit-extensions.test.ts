@@ -2760,3 +2760,310 @@ test("oxy-bash-override: pi 의 bash 도구와 설명 · 프롬프트 · 스키�
   for (const h of handlers.tool_result) { const r = await h({ toolName: "bash", isError: false, input, content: [{ type: "text", text: "x" }] }); if (r) hint += JSON.stringify(r); }
   assert.match(hint, /read tool/, "oxy-tool-hints 가 원문 명령으로 판단");
 });
+
+// ---------------------------------------------------------------- 주기 점검 · 로그 상한 (job-lifecycle-spec §4 §5, 단계 6a · 7a)
+const SWEEP_MIN = 60_000;
+async function sweepRig() {
+  const { JobManager } = await import("../agent/extensions/oxy-jobs/manager.ts");
+  const S = await import("../agent/extensions/oxy-jobs/sweep.ts");
+  const { mkdtempSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const dir = mkdtempSync(join(tmpdir(), "oxy-sweep-"));
+  const mgr = new JobManager(dir, { maxBash: 4, maxAgents: 2 });
+  const notes: string[] = [];
+  const t0 = 1_700_000_000_000;
+  const io = (over: Record<string, unknown> = {}) => ({
+    notify: (_j: unknown, t: string) => { notes.push(t); }, stop: (j: any, r: string) => S.stopWithReason(mgr, j, r),
+    heartbeat: () => null, waitingUntil: () => null, ...over,
+  });
+  const cfg = { intervalMs: 30_000, bashIdleMs: 10 * SWEEP_MIN, agentIdleMs: 15 * SWEEP_MIN, agentMaxMs: 60 * SWEEP_MIN, hungMs: 30_000 };
+  const start = (kind: "bash" | "agent", at = t0) => { const j = mgr.create(kind, kind === "bash" ? "mvn verify" : "scout: dig", true); j.state = "running"; j.startedAt = at; return j; };
+  return { mgr, S, notes, t0, io, cfg, start };
+}
+
+test("주기 점검: 설정 기본값(30초 · 10분 · 15분 · 60분)과 시험용 밀리초 값", async () => {
+  const { sweepConfig } = await import("../agent/extensions/oxy-jobs/sweep.ts");
+  const keys = ["OXY_JOBS_SWEEP_SEC", "OXY_JOBS_SWEEP_MS", "OXY_JOBS_IDLE_NOTICE", "OXY_JOBS_IDLE_NOTICE_MS", "OXY_SUBAGENT_IDLE_NOTICE", "OXY_SUBAGENT_IDLE_NOTICE_MS", "OXY_SUBAGENT_MAX_MINUTES", "OXY_SUBAGENT_MAX_MS"];
+  const saved = keys.map((k) => process.env[k]);
+  try {
+    for (const k of keys) delete process.env[k];
+    assert.deepEqual(sweepConfig(), { intervalMs: 30_000, bashIdleMs: 600_000, agentIdleMs: 900_000, agentMaxMs: 3_600_000, hungMs: 30_000 });
+    process.env.OXY_JOBS_SWEEP_SEC = "5"; process.env.OXY_SUBAGENT_MAX_MINUTES = "2"; process.env.OXY_JOBS_IDLE_NOTICE_MS = "1500";
+    const c = sweepConfig();
+    assert.equal(c.intervalMs, 5000); assert.equal(c.agentMaxMs, 120_000); assert.equal(c.bashIdleMs, 1500);
+  } finally { keys.forEach((k, i) => { if (saved[i] === undefined) delete process.env[k]; else process.env[k] = saved[i]; }); }
+});
+
+test("주기 점검: background 무출력 알림은 기준 시간에 작업마다 한 번, 출력이 있으면 그때부터 다시 센다, 끝내지 않는다", async () => {
+  const { S, mgr, notes, t0, io, cfg, start } = await sweepRig();
+  const a = start("bash"), b = start("bash");
+  b.lastActivityAt = t0 + 8 * SWEEP_MIN;
+  S.sweepJobs(mgr.list(), io(), cfg, t0 + 9 * SWEEP_MIN);
+  assert.deepEqual(notes, [], "기준(10분) 전에는 알리지 않는다");
+  S.sweepJobs(mgr.list(), io(), cfg, t0 + 10 * SWEEP_MIN);
+  assert.equal(notes.length, 1); assert.match(notes[0], /^\[oxy-jobs\] job-1 is still running but has printed no output for 10 minutes: mvn verify$/);
+  S.sweepJobs(mgr.list(), io(), cfg, t0 + 20 * SWEEP_MIN);
+  assert.equal(notes.filter((n) => n.includes("job-1")).length, 1, "같은 작업은 한 번만");
+  assert.equal(notes.filter((n) => n.includes("job-2")).length, 1, "출력이 있던 작업은 마지막 출력부터 센다");
+  assert.equal(a.state, "running"); assert.equal(b.state, "running");
+});
+
+test("주기 점검: 시작 전 대기(queued)는 시간에 세지 않는다 — 시작 시각부터 센다", async () => {
+  const { S, mgr, notes, t0, io, cfg } = await sweepRig();
+  const q = mgr.create("agent", "scout: wait", true);   // queued: startedAt 없음, 만든 지 오래됨
+  q.createdAt = t0 - 5 * 60 * SWEEP_MIN;
+  S.sweepJobs(mgr.list(), io(), cfg, t0);
+  assert.deepEqual(notes, []); assert.equal(q.state, "queued");
+  q.state = "running"; q.startedAt = t0;   // 슬롯 · vLLM 대기를 마치고 시작
+  S.sweepJobs(mgr.list(), io(), cfg, t0 + 59 * SWEEP_MIN);
+  assert.equal(q.state, "running", "대기 시간을 빼고 시작부터 60분 전이라 끝내지 않는다");
+});
+
+test("주기 점검: subagent 총 시간 한도는 끝내고 stopped · 이유를 기록 · 작업 로그에 한 줄, 모델에는 완료 알림이 이유를 싣는다 (따로 알리지 않는다)", async () => {
+  const { S, mgr, notes, t0, io, cfg, start } = await sweepRig();
+  const { readFileSync } = await import("node:fs");
+  const j = start("agent");
+  let killed = 0; j.kill = () => { killed++; };
+  const quiet = { ...cfg, agentIdleMs: 10 ** 12 };   // 진행 없음 알림은 따로 본다
+  S.sweepJobs(mgr.list(), io(), quiet, t0 + 59 * SWEEP_MIN + 59_000);
+  assert.equal(j.state, "running"); assert.equal(killed, 0); assert.equal(j.stopNote, undefined);
+  S.sweepJobs(mgr.list(), io(), quiet, t0 + 60 * SWEEP_MIN);
+  assert.equal(j.state, "stopped"); assert.equal(killed, 1); assert.equal(j.stopReason, "time limit 60m");
+  assert.equal(j.stopNote, "It was stopped because it reached its time limit of 60 minutes.", "완료 알림에 실리는 이유 문장");
+  assert.equal(mgr.snapshot("/x").jobs[0].reason, "time limit 60m", "상태 파일에도 이유");
+  assert.match(readFileSync(j.logFile, "utf8"), /\[oxy-jobs\] stopped job-1 and its processes: time limit 60m\n/);
+  assert.deepEqual(notes, [], "시간 한도로 끝낸 것은 따로 알리지 않는다 (모델 턴이 한 번 더 열리지 않게)");
+  S.sweepJobs(mgr.list(), io(), quiet, t0 + 90 * SWEEP_MIN);
+  assert.equal(killed, 1, "끝낸 작업은 다시 보지 않는다");
+});
+
+test("주기 점검: 프로세스가 방금 끝난 subagent 는 시간 한도로 끝내지 않고, 끝내기가 예외를 던져도 나머지 작업의 점검은 이어진다", async () => {
+  const { S, mgr, notes, t0, io, cfg, start } = await sweepRig();
+  const quiet = { ...cfg, agentIdleMs: 10 ** 12 };
+  const gone = start("agent"); gone.proc = { exitCode: 0 } as any;
+  let stops = 0;
+  S.sweepJobs(mgr.list(), io({ stop: () => { stops++; } }), quiet, t0 + 61 * SWEEP_MIN);
+  assert.equal(stops, 0, "이미 끝난 프로세스는 끝내지 않는다"); assert.equal(gone.stopNote, undefined);
+  // 첫 작업을 끝내다 예외가 나도 둘째 작업(무출력 background)은 점검한다
+  const bad = start("agent"); bad.proc = { exitCode: null } as any;
+  const idle = start("bash");
+  S.sweepJobs([bad, idle], io({ stop: () => { throw new Error("boom"); } }), quiet, t0 + 61 * SWEEP_MIN);
+  assert.equal(bad.stopNote, undefined, "끝내지 못했으면 이유 문장도 남기지 않는다");
+  assert.equal(notes.length, 1); assert.match(notes[0], /is still running but has printed no output/);
+});
+
+test("주기 점검: subagent 진행 없음 알림은 한 번, vLLM · 한도 대기 시간은 진행 없음에 세지 않는다", async () => {
+  const { S, mgr, notes, t0, io, cfg, start } = await sweepRig();
+  const j = start("agent");
+  j.lastActivityAt = t0 + 5 * SWEEP_MIN;
+  // oxy-rate 한도 대기 중: 15분이 지나도 알리지 않고, 기다림이 끝난 시점부터 다시 센다
+  let waitUntil: number | null = t0 + 25 * SWEEP_MIN;
+  const waiting = io({ waitingUntil: () => waitUntil });
+  S.sweepJobs(mgr.list(), waiting, cfg, t0 + 21 * SWEEP_MIN);
+  assert.deepEqual(notes, [], "대기 중");
+  waitUntil = null;
+  S.sweepJobs(mgr.list(), waiting, cfg, t0 + 30 * SWEEP_MIN);
+  assert.deepEqual(notes, [], "대기가 끝난 지 9분: 아직");
+  S.sweepJobs(mgr.list(), waiting, cfg, t0 + 36 * SWEEP_MIN);
+  assert.equal(notes.length, 1); assert.match(notes[0], /^\[oxy-jobs\] job-1 \(scout: dig\) is still running but has made no progress for 15 minutes\.$/);
+  S.sweepJobs(mgr.list(), waiting, cfg, t0 + 50 * SWEEP_MIN);
+  assert.equal(notes.length, 1, "한 번만");
+  assert.equal(j.state, "running", "알림만");
+});
+
+test("주기 점검: subagent 심장 박동이 30초 넘게 끊기고 프로세스가 살아 있으면 멈춤 의심 알림 한 번", async () => {
+  const { S, mgr, notes, t0, io, cfg, start } = await sweepRig();
+  const j = start("agent");
+  j.proc = { exitCode: null } as any;
+  let beat: number | null = t0 + 100_000;
+  const withBeat = io({ heartbeat: () => beat });
+  S.sweepJobs(mgr.list(), withBeat, cfg, t0 + 120_000);   // 20초
+  assert.deepEqual(notes, []);
+  S.sweepJobs(mgr.list(), withBeat, cfg, t0 + 131_000);   // 31초
+  assert.equal(notes.length, 1); assert.match(notes[0], /^\[oxy-jobs\] job-1 \(scout: dig\) may be hung: its heartbeat has been silent for 30 seconds\.$/);
+  S.sweepJobs(mgr.list(), withBeat, cfg, t0 + 200_000);
+  assert.equal(notes.length, 1, "한 번만");
+  // 프로세스가 이미 끝났으면(끝났는데 기록만 남음) 멈춤 의심이 아니다
+  const k = start("agent"); k.proc = { exitCode: 0 } as any; beat = null;
+  S.sweepJobs([k], withBeat, cfg, t0 + 300_000);
+  assert.equal(notes.length, 1);
+});
+
+test("끝난 작업의 남은 MSYS 프로세스: pid 파일의 그룹만 세고 (이름 · 패턴 조회 없음) 보고만 한다", async () => {
+  const { msysGroupMembers, leftoverProcesses, leftoverNote } = await import("../agent/extensions/oxy-jobs/sweep.ts");
+  const { mkdtempSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const ps = ["      PID    PPID    PGID     WINPID   TTY         UID    STIME COMMAND",
+    "     1001       1    1001       5000  cons0       197609 10:00:00 /usr/bin/bash",
+    "I    1002    1001    1001       5001  cons0       197609 10:00:01 /usr/bin/sleep",
+    "     1003       1    2002       5002  cons0       197609 10:00:02 /usr/bin/node",
+    "     1004    1002    1001       5003  cons0       197609 10:00:03 /usr/bin/python"].join("\n");
+  assert.equal(msysGroupMembers(ps, "1001"), 3);
+  assert.equal(msysGroupMembers(ps, "2002"), 1);
+  assert.equal(msysGroupMembers(ps, "9999"), 0);
+  const dir = mkdtempSync(join(tmpdir(), "oxy-left-")), pidFile = join(dir, "job-1.pid");
+  assert.equal(await leftoverProcesses("bash", pidFile, async () => ps), 0, "pid 파일이 없으면 세지 않는다");
+  writeFileSync(pidFile, "1001");
+  assert.equal(await leftoverProcesses("bash", pidFile, async () => ps), 3);
+  assert.equal(await leftoverProcesses("bash", pidFile, async () => null), 0, "ps 를 못 읽으면 단정하지 않는다");
+  writeFileSync(pidFile, "not-a-pid");
+  assert.equal(await leftoverProcesses("bash", pidFile, async () => ps), 0);
+  assert.equal(leftoverNote(1), "[oxy-jobs] 1 process from this job is still running in the background and was left running.");
+  assert.equal(leftoverNote(3), "[oxy-jobs] 3 processes from this job are still running in the background and were left running.");
+});
+
+test("의심 알림의 길: 대화형은 대답을 시키지 않고 다음 요청에 실려 가고, -p 는 모았다가 내보낼 때 아직 실행 중인 작업의 것만 나간다", async () => {
+  const { createNotifier } = await import("../agent/extensions/oxy-jobs/sweep.ts");
+  const { JobManager } = await import("../agent/extensions/oxy-jobs/manager.ts");
+  const { mkdtempSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const mgr = new JobManager(mkdtempSync(join(tmpdir(), "oxy-notifier-")), { maxBash: 2, maxAgents: 1 });
+  const a = mgr.create("bash", "a", true), b = mgr.create("bash", "b", true);
+  a.state = "running"; b.state = "running";
+  const sent: any[] = [];
+  let interactive = true, boom = false;
+  const n = createNotifier((m, how) => { if (boom) throw new Error("stale ctx"); sent.push({ m, how }); }, () => interactive);
+  n.notify(a, "idle a");
+  assert.deepEqual(sent, [{ m: { customType: "oxy-jobs", content: "idle a", display: true }, how: { deliverAs: "nextTurn" } }]);
+  assert.ok(!("triggerTurn" in sent[0].how), "의심 알림은 새 턴을 시작하지 않는다");
+  assert.deepEqual(n.drain((id) => mgr.get(id)), [], "대화형은 모아 두지 않는다");
+  boom = true; n.notify(a, "after session change");   // 바뀐 세션의 pi: 예외를 삼킨다
+  boom = false; interactive = false;
+  n.notify(a, "idle a2"); n.notify(b, "idle b");
+  assert.equal(sent.length, 1, "-p 는 바로 보내지 않는다");
+  a.state = "done";   // 모아 두는 사이에 끝났다
+  assert.deepEqual(n.drain((id) => mgr.get(id)), ["idle b"], "끝난 작업의 알림은 버리고 실행 중인 작업의 것만 낸다 (양성 대조)");
+  assert.deepEqual(n.drain((id) => mgr.get(id)), [], "한 번 내보낸 것은 다시 나가지 않는다");
+});
+
+test("점검 타이머: subagent 에는 두지 않고, 다시 시작해도 하나이고, 끝내면 지운다", async () => {
+  const { createSweeper } = await import("../agent/extensions/oxy-jobs/sweep.ts");
+  const made: any[] = [], cleared: any[] = [];
+  const timers = { set: (fn: () => void, ms: number) => { const h: any = { fn, ms, unref() { h.unrefd = true; } }; made.push(h); return h; }, clear: (h: any) => { cleared.push(h); } };
+  let ticks = 0;
+  const sub = createSweeper(true, 500, () => { ticks++; }, timers);
+  sub.start();
+  assert.equal(made.length, 0); assert.equal(sub.running, false, "subagent 는 점검 타이머를 두지 않는다");
+  const main = createSweeper(false, 700, () => { ticks++; throw new Error("점검 실패"); }, timers);
+  main.start(); main.start();
+  assert.equal(made.length, 1, "다시 시작해도 타이머는 하나"); assert.equal(made[0].ms, 700); assert.equal(made[0].unrefd, true);
+  assert.doesNotThrow(() => made[0].fn()); assert.equal(ticks, 1, "점검 실패가 타이머 밖으로 새지 않는다");
+  main.stop();
+  assert.deepEqual(cleared, [made[0]]); assert.equal(main.running, false);
+  main.stop(); assert.equal(cleared.length, 1, "두 번 끝내도 한 번만 지운다");
+  main.start(); assert.equal(made.length, 2, "끝낸 뒤에는 다시 시작할 수 있다");
+});
+
+test("회수 알림: 모델에만 (화면에 줄을 더하지 않고) 다음 요청에 실려 간다", async () => {
+  const { reclaimMessage } = await import("../agent/extensions/oxy-jobs/sweep.ts");
+  const one = reclaimMessage(1), many = reclaimMessage(3);
+  assert.deepEqual(one.how, { deliverAs: "nextTurn" }); assert.equal(one.message.display, false); assert.equal(one.message.customType, "oxy-jobs");
+  assert.equal(one.message.content, "[oxy-jobs] 1 job left running by a previous session was stopped when this session started.");
+  assert.equal(many.message.content, "[oxy-jobs] 3 jobs left running by a previous session were stopped when this session started.");
+});
+
+test("끝난 작업의 남은 프로세스는 로그에 알리기만 한다: 끝내지 않고, 시스템이 끝낸 작업은 보지 않는다 (D8)", async () => {
+  const { noteLeftover, leftoverNote } = await import("../agent/extensions/oxy-jobs/sweep.ts");
+  const { JobManager } = await import("../agent/extensions/oxy-jobs/manager.ts");
+  const { mkdtempSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const mgr = new JobManager(mkdtempSync(join(tmpdir(), "oxy-leftover-")), { maxBash: 1, maxAgents: 1 });
+  const job = mgr.create("bash", "node server.js &", true); job.state = "done";
+  let killed = 0; job.kill = () => { killed++; };
+  const lines: string[] = []; const w = { line: (s: string) => { lines.push(s); } };
+  let asked = 0;
+  assert.equal(await noteLeftover(job, w, "bash", "x.pid", async () => { asked++; return 2; }), 2);
+  assert.deepEqual(lines, [leftoverNote(2)]); assert.equal(killed, 0, "끝내지 않는다"); assert.equal(job.state, "done");
+  lines.length = 0;
+  assert.equal(await noteLeftover(job, w, "bash", "x.pid", async () => 0), 0); assert.deepEqual(lines, [], "남은 것이 없으면 적지 않는다");
+  job.state = "stopped";
+  assert.equal(await noteLeftover(job, w, "bash", "x.pid", async () => { asked++; return 5; }), 0);
+  assert.equal(asked, 1, "끝낸 작업은 조회하지 않는다"); assert.deepEqual(lines, []);
+});
+
+test("작업 로그 상한: 넘으면 뒤 절반만 남기고 첫 줄에 잘랐다고 적는다 · 메모리 tail 과 이어 쓰기는 그대로", async () => {
+  const { JobManager } = await import("../agent/extensions/oxy-jobs/manager.ts");
+  const { mkdtempSync, readFileSync, statSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const dir = mkdtempSync(join(tmpdir(), "oxy-logcap-"));
+  const cap = 4000;
+  const mgr = new JobManager(dir, { maxBash: 1, maxAgents: 1, logMaxBytes: cap });
+  const j = mgr.create("bash", "big", false);
+  const w = mgr.writer(j);
+  for (let i = 1; i <= 400; i++) w.chunk(`line-${String(i).padStart(4, "0")} xxxxxxxxxx\n`);
+  const text = readFileSync(j.logFile, "utf8"), size = statSync(j.logFile).size;
+  assert.ok(size <= cap, `상한 안: ${size}`);
+  assert.match(text.split("\n")[0], /^\[oxy-jobs\] log cut: /, "첫 줄에 잘랐다고");
+  assert.ok(text.includes("line-0400 xxxxxxxxxx\n"), "끝은 그대로");
+  assert.ok(!text.includes("line-0001 "), "앞은 잘림");
+  const lines = text.split("\n").slice(1, -1);
+  assert.ok(lines.every((l) => /^line-\d{4} x{10}$/.test(l)), "잘린 줄 조각 없이 줄 단위로 남는다");
+  assert.ok(lines.length >= cap / 2 / 20 - 2, `뒤 절반쯤은 남는다: ${lines.length}`);
+  assert.equal(j.tail.at(-1), "line-0400 xxxxxxxxxx"); assert.equal(j.tail.length, 200, "메모리 tail 은 그대로");
+  w.line("after-cut"); w.close();
+  assert.ok(readFileSync(j.logFile, "utf8").endsWith("line-0400 xxxxxxxxxx\nafter-cut\n"), "자른 뒤에도 이어 쓴다");
+  // 상한을 정하지 않으면 자르지 않는다
+  const free = new JobManager(dir, { maxBash: 1, maxAgents: 1 }), k = free.create("bash", "free", false), wf = free.writer(k);
+  for (let i = 0; i < 400; i++) wf.chunk(`line-${i} xxxxxxxxxx\n`);
+  wf.close();
+  assert.ok(!readFileSync(k.logFile, "utf8").includes("log cut"));
+});
+
+test("작업 로그 상한: 줄바꿈 없는 한글 출력도 글자 중간에서 잘리지 않는다 (U+FFFD 없음)", async () => {
+  const { JobManager } = await import("../agent/extensions/oxy-jobs/manager.ts");
+  const { mkdtempSync, readFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const mgr = new JobManager(mkdtempSync(join(tmpdir(), "oxy-logko-")), { maxBash: 1, maxAgents: 1, logMaxBytes: 4000 });
+  const j = mgr.create("bash", "ko", false), w = mgr.writer(j);
+  w.chunk("가".repeat(1400));   // 4200바이트, 줄바꿈 없음: 뒤 2000바이트의 시작이 글자 중간
+  w.close();
+  const text = readFileSync(j.logFile, "utf8");
+  assert.match(text.split("\n")[0], /^\[oxy-jobs\] log cut: /);
+  assert.ok(!text.includes("\uFFFD"), "깨진 글자 없음");
+  assert.ok(text.split("\n")[1].length >= 600 && /^가+$/.test(text.split("\n")[1]), "한글은 온전히 남는다");
+});
+
+test("작업 로그 상한: 자르다 실패하면 원래 로그를 그대로 두고 이어 쓰며, 다음 시도는 상한만큼 더 쌓인 뒤로 미룬다", async () => {
+  const { JobManager } = await import("../agent/extensions/oxy-jobs/manager.ts");
+  const { mkdtempSync, readFileSync, mkdirSync, rmSync, existsSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const cap = 4000;
+  const mgr = new JobManager(mkdtempSync(join(tmpdir(), "oxy-logfail-")), { maxBash: 1, maxAgents: 1, logMaxBytes: cap });
+  const j = mgr.create("bash", "big", false), w = mgr.writer(j);
+  const tmp = `${j.logFile}.cut`;
+  mkdirSync(tmp);   // 임시 파일 자리를 폴더로 막아 쓰기를 실패시킨다
+  const row = (i: number) => `line-${String(i).padStart(4, "0")} xxxxxxxxxx\n`;
+  let all = "";
+  for (let i = 1; i <= 260; i++) { w.chunk(row(i)); all += row(i); }   // 약 5.6KB: 상한을 넘어 자르기를 한 번 시도했다
+  assert.equal(readFileSync(j.logFile, "utf8"), all, "실패하면 원래 로그가 그대로 (잘린 흔적 없음)");
+  rmSync(tmp, { recursive: true });
+  const before = readFileSync(j.logFile, "utf8").length;
+  for (let i = 261; i <= 300; i++) { w.chunk(row(i)); all += row(i); }   // 상한을 한 번 더 채우기 전: 다시 시도하지 않는다
+  assert.equal(readFileSync(j.logFile, "utf8"), all, "이어 쓰고 있다"); assert.ok(all.length > before);
+  assert.ok(!readFileSync(j.logFile, "utf8").includes("log cut"), "조각마다 다시 자르지 않는다");
+  for (let i = 301; i <= 700; i++) w.chunk(row(i));   // 상한만큼 더 쌓이면 다시 시도하고, 이번에는 된다
+  w.close();
+  const text = readFileSync(j.logFile, "utf8");
+  assert.match(text.split("\n")[0], /^\[oxy-jobs\] log cut: /); assert.ok(text.endsWith(row(700)));
+  assert.ok(!existsSync(tmp), "임시 파일은 남지 않는다");
+});
+
+test("회수로 끝낸 작업은 그 작업의 로그에 무엇을 왜 끝냈는지 한 줄 (job-lifecycle-spec 원칙 7)", async () => {
+  const P = await import("../agent/extensions/_lib/proc.ts");
+  const { reclaimRuns } = await import("../agent/extensions/oxy-jobs/reclaim.ts");
+  const { runDirName } = await import("../agent/extensions/oxy-jobs/state.ts");
+  const { mkdtempSync, mkdirSync, writeFileSync, readFileSync } = await import("node:fs");
+  const { spawn } = await import("node:child_process");
+  const { tmpdir } = await import("node:os");
+  const jobs = join(mkdtempSync(join(tmpdir(), "oxy-reclaimlog-")), "jobs"), t0 = Date.now();
+  const kid = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" });
+  try {
+    const dir = join(jobs, runDirName(999999, t0 - 100_000)); mkdirSync(join(dir, "logs"), { recursive: true });
+    writeFileSync(join(dir, "logs", "job-1.log"), "$ sleep 900\n");
+    writeFileSync(join(dir, "reclaim.json"), JSON.stringify({ version: 1, pid: 999999, startedAt: t0 - 100_000, closed: false, jobs: [{ id: "job-1", kind: "bash", pid: kid.pid, spawnedAt: t0 }] }));
+    P.setCreationTimeQuery(() => new Map([[kid.pid!, t0 - 500]]));
+    const r = reclaimRuns(jobs, { shell: "bash", kill: () => { kid.kill(); }, lookup: () => null });
+    assert.equal(r.killed, 1);
+    assert.equal(readFileSync(join(dir, "logs", "job-1.log"), "utf8"), "$ sleep 900\n[oxy-jobs] stopped job-1 and its processes: the pi that started it had exited\n");
+  } finally { P.setCreationTimeQuery(null); kid.kill(); }
+});

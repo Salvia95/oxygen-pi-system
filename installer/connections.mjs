@@ -48,12 +48,17 @@ export function usqlYaml(conns, passwords = {}) {
     list.map((c) => `  ${c.id}: ${yamlStr(usqlDsn(c, passwords[c.id]))}`).join("\n") + "\n";
 }
 
+// dbhub 조회 제한(초)은 pi MCP 요청 제한(MCP_TIMEOUT_S)보다 짧아야 DB 가 먼저 조회를 끝낸다 (docs/job-lifecycle-spec.md D7)
+const DBHUB_QUERY_TIMEOUT_S = 50;   // dbhub 은 이 값 + 5초를 클라이언트 기한으로 쓴다: 그 기한도 MCP_TIMEOUT_S 보다 짧게
+const MCP_TIMEOUT_S = 60;
+
 export function dbhubToml(conns, withPassword) {
   const list = conns.filter((c) => c.dbhub);
   const out = ["# oxygen-pi-system Tweak TUI 가 생성 (직접 고치지 말 것: agent/connections.json 이 원본)"];
   for (const c of list) {
     const t = DB_TYPES[c.type];
     out.push("", "[[sources]]", `id = ${tomlStr(c.id)}`);
+    out.push(`query_timeout = ${DBHUB_QUERY_TIMEOUT_S}`);
     if (c.description) out.push(`description = ${tomlStr(c.description)}`);
     if (c.type === "sqlite") out.push(`dsn = ${tomlStr(`sqlite:///${fwd(c.file)}`)}`);
     else {
@@ -110,6 +115,7 @@ export function saveConnections(root, agentDir, conns) {
       args: [entry, "--transport", "stdio", "--config", fwd(tomlFile)],
       ...(Object.keys(env).length ? { env } : {}),
       exposure: "direct",
+      timeout: MCP_TIMEOUT_S,
       description: `사내 DB 조회 (execute_sql, search_objects): ${dbhubConns.map((c) => `${c.id}=${DB_TYPES[c.type].label}${c.readonly !== false ? " 읽기전용" : ""}`).join(", ")}`,
     };
   } else delete mcp.mcpServers.dbhub;

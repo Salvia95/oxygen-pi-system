@@ -33,6 +33,8 @@ export interface JobSnapshot {
   log: string;          // 실행 폴더 기준 상대 경로 (/ 구분)
   last: string;         // 마지막 출력 한 줄
   result: string | null; // subagent 최종 답변 앞부분
+  /** 시스템이 끝낸 이유 (예: "time limit 60m"). 모니터는 모르는 필드를 무시한다 */
+  reason?: string;
 }
 
 export interface SlotSnapshot { running: number; limit: number; waiting: number }

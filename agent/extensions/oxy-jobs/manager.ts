@@ -1,7 +1,7 @@
 // oxy-jobs 작업 관리자: 백그라운드 bash 작업과 subagent 를 같은 목록·대기열·로그로 관리한다.
 //   로그는 실행 폴더(agent/jobs/run-<pid>-<시작 시각>/logs/)에 둔다. 상태 파일 형식은 state.ts
 import { type ChildProcess, spawnSync } from "node:child_process";
-import { createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, type WriteStream } from "node:fs";
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { type JobsState, type JobSnapshot, ReclaimLog, STATE_VERSION, clipResult, lastLine, runDirName } from "./state.ts";
 
@@ -28,11 +28,23 @@ export interface Job {
   usage?: { turns: number; input: number; output: number; cache?: number; cost?: number; maxInput?: number };
   reported: boolean;      // 완료를 모델에게 알렸는지
   notify: boolean;        // 완료 시 모델에게 알릴지 (wait:false 로 시작한 작업)
+  /** 마지막으로 출력이 있었던 시각 (주기 점검의 무출력 판단, sweep.ts). 없으면 startedAt */
+  lastActivityAt?: number;
+  /** 주기 점검이 이미 모델에 알린 것 (무출력 · 멈춤 의심 · 진행 없음): 작업마다 한 번 */
+  noticed?: Set<string>;
+  /** 시스템이 끝낸 이유 (예: "time limit 60m"). 상태 파일에 싣는다 */
+  stopReason?: string;
+  /** 같은 이유를 모델이 읽는 한 문장으로. 완료 알림에 실린다 (sweep.ts stopNotes) */
+  stopNote?: string;
   proc?: ChildProcess;
   kill?: () => void;      // 작업을 끝내는 방법 (bash 작업: MSYS 프로세스 그룹까지). 없으면 killTree(proc)
 }
 
 const TAIL_MAX = 200;
+type LogWriter = { line: (s: string) => void; chunk: (s: string) => void; close: () => void };
+
+const fmtCap = (bytes: number) => (bytes >= 1024 * 1024 ? `${+(bytes / 1024 / 1024).toFixed(2)} MB` : `${Math.round(bytes / 1024)} KB`);
+export const logCutNotice = (cap: number) => `[oxy-jobs] log cut: the start of this log was dropped to stay under ${fmtCap(cap)}`;
 
 /** subagent 가 쓰는 모델 (작업 수준 · agent 정의 · 부모에서 정해진 값) */
 export interface JobTarget { level?: string; connection?: string; provider?: string; model?: string; thinking?: string }
@@ -195,9 +207,13 @@ export class JobManager {
   readonly startedAt: number;
   /** 이 pi 가 비정상 종료해도 다음 세션이 남은 프로세스를 회수할 수 있게 띄운 프로세스를 적어 둔다 (reclaim.ts) */
   readonly reclaim: ReclaimLog;
+  /** 작업 로그 하나의 크기 상한 (바이트; 정하지 않으면 자르지 않는다). 넘으면 앞을 잘라 뒤 절반을 남긴다 (docs/job-lifecycle-spec.md D9) */
+  readonly logMaxBytes: number;
+  private writers = new Map<string, LogWriter>();
   /** opts.runDir: subagent 는 본 대화의 실행 폴더 아래 sub/<작업 id> 를 쓴다 (state.ts 의 subRunDir) */
-  constructor(jobsDir: string, opts: { maxBash: number; maxAgents: number; runDir?: string }) {
+  constructor(jobsDir: string, opts: { maxBash: number; maxAgents: number; runDir?: string; logMaxBytes?: number }) {
     this.jobsDir = jobsDir;
+    this.logMaxBytes = opts.logMaxBytes ?? 0;
     this.startedAt = Date.now();
     this.runDir = opts.runDir ?? join(jobsDir, runDirName(process.pid, this.startedAt));
     this.reclaim = new ReclaimLog(this.runDir, process.pid, this.startedAt);
@@ -236,23 +252,78 @@ export class JobManager {
     return job;
   }
 
-  /** 로그 파일과 tail 에 한 줄 기록 */
-  writer(job: Job): { line: (s: string) => void; chunk: (s: string) => void; close: () => void } {
+  /** 로그 파일과 tail 에 기록. 파일은 동기로 덧붙이고, 상한(logMaxBytes)을 넘으면 앞을 잘라 뒤 절반을 남긴다 */
+  writer(job: Job): LogWriter {
     mkdirSync(dirname(job.logFile), { recursive: true });
-    const stream: WriteStream = createWriteStream(job.logFile, { flags: "a" });
+    const cap = this.logMaxBytes;
+    let fd: number | null = null;
+    let size = 0;
+    try { fd = openSync(job.logFile, "a"); size = statSync(job.logFile).size; } catch { /* 로그를 못 써도 작업은 계속 */ }
+    // 앞을 자른 새 로그를 같은 폴더의 임시 파일에 써서 바꿔 넣는다 (중간에 실패해도 원래 로그가 남는다).
+    // 실패하면 원래 로그를 그대로 두고 다시 덧붙이며, 다음 시도는 출력이 한 상한만큼 더 쌓인 뒤로 미룬다 (조각마다 다시 읽지 않게)
+    const cut = () => {
+      if (fd === null) return;
+      const tmp = `${job.logFile}.cut`;
+      try {
+        const keep = Math.floor(cap / 2);
+        const total = fstatSync(fd).size;
+        const rd = openSync(job.logFile, "r");
+        let kept: Buffer;
+        try { kept = Buffer.alloc(Math.min(keep, total)); readSync(rd, kept, 0, kept.length, total - kept.length); } finally { closeSync(rd); }
+        if (kept.length < total) {
+          // 앞이 잘려 나간 조각은 버린다: 첫 줄바꿈 뒤부터, 줄바꿈이 없으면 UTF-8 이어지는 바이트(0x80-0xBF)를 건너뛴 글자 경계부터
+          const nl = kept.indexOf(10);
+          let from = nl + 1;
+          if (nl < 0) while (from < kept.length && (kept[from] & 0xc0) === 0x80) from++;
+          kept = kept.subarray(from);
+        }
+        const out = Buffer.concat([Buffer.from(`${logCutNotice(cap)}\n`), kept]);
+        writeFileSync(tmp, out);
+        closeSync(fd); fd = null;
+        renameSync(tmp, job.logFile);
+        size = out.length;
+      } catch {
+        size = 0;
+        try { rmSync(tmp, { force: true }); } catch { /* 임시 파일이 남아도 로그는 그대로 */ }
+      }
+      if (fd !== null) { try { closeSync(fd); } catch { /* 이미 닫힘 */ } fd = null; }
+      try { fd = openSync(job.logFile, "a"); } catch { fd = null; }
+    };
+    const put = (s: string) => {
+      if (fd === null) return;
+      try { writeSync(fd, s); size += Buffer.byteLength(s); } catch { return; }
+      if (cap > 0 && size > cap) cut();
+    };
     let partial = "";
     const push = (l: string) => { job.tail.push(l); if (job.tail.length > TAIL_MAX) job.tail.shift(); };
-    return {
-      line: (s) => { stream.write(s + "\n"); push(s); this.changed(); },
+    const w: LogWriter = {
+      line: (s) => { put(s + "\n"); push(s); this.changed(); },
       chunk: (s) => {
-        stream.write(s);
+        job.lastActivityAt = Date.now();
+        put(s);
         const parts = (partial + s).split(/\r?\n/);
         partial = parts.pop() ?? "";
         for (const p of parts) push(p);
         if (parts.length) this.changed();
       },
-      close: () => { if (partial) push(partial); stream.end(); },
+      close: () => {
+        if (partial) push(partial);
+        partial = "";
+        if (fd !== null) { try { closeSync(fd); } catch { /* 이미 닫힘 */ } fd = null; }
+        if (this.writers.get(job.id) === w) this.writers.delete(job.id);
+      },
     };
+    this.writers.set(job.id, w);
+    return w;
+  }
+
+  /** 작업 로그에 한 줄 (그 작업의 로그가 열려 있으면 거기에 이어서, 아니면 열었다 닫는다) */
+  logLine(job: Job, text: string): void {
+    const open = this.writers.get(job.id);
+    if (open) { open.line(text); return; }
+    const w = this.writer(job);
+    w.line(text);
+    w.close();
   }
 
   /** 작업이 띄운 프로세스를 회수 기록에 올리고, 끝나면 내린다 */
@@ -299,6 +370,7 @@ export class JobManager {
       usage: j.usage ? { ...j.usage } : null,
       log: relative(this.runDir, j.logFile).replace(/\\/g, "/"),
       last: lastLine(j.tail), result: clipResult(j.result),
+      ...(j.stopReason ? { reason: j.stopReason } : {}),
     }));
     return {
       version: STATE_VERSION, pid: process.pid, startedAt: this.startedAt, updatedAt: Date.now(), closed: false,

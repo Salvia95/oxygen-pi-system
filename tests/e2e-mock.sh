@@ -128,6 +128,44 @@ if [[ "${OXY_E2E_ONLY:-}" == bashtimeout ]]; then
   exit 0
 fi
 
+# 주기 점검 (docs/job-lifecycle-spec.md §4 §5, 단계 6): 짧은 한도로 subagent 하나를 끝내고, 알림이 모델 요청에 들어간다 · background 무출력 알림도 한 번 들어간다
+# 한도 값은 시험 전용 밀리초 변수로 줄인다 (OXY_SUBAGENT_MAX_MS · OXY_JOBS_IDLE_NOTICE_MS · OXY_JOBS_SWEEP_MS). 표식 sleep 은 이 실행의 SLEEP_MARK 만 세고 정리한다. OXY_E2E_ONLY=joblimits 이면 이 구역만 돌린다
+lsleeps() { powershell.exe -NoProfile -Command "@(Get-CimInstance Win32_Process -Filter \"Name='sleep.exe'\" | Where-Object { (\$_.CommandLine -split '\s+') -contains '$SLEEP_MARK' }).Count" | tr -d '\r'; }
+lsleep_clean() { powershell.exe -NoProfile -Command "Get-CimInstance Win32_Process -Filter \"Name='sleep.exe'\" | Where-Object { (\$_.CommandLine -split '\s+') -contains '$SLEEP_MARK' } | ForEach-Object { Stop-Process -Id \$_.ProcessId -Force }" >/dev/null 2>&1 || true; }
+job_limits_section() {
+  local conv log left before pid n req
+  # 모델 요청의 사용자 메시지(알림)에서 문구가 나온 메시지 수: mock 은 마지막 사용자 메시지를 답에 되풀이하므로 전체 글에서 세면 두 번 센다
+  user_mentions() { jq -rs --arg t "$1" 'last | [.body.messages[] | select(.role == "user") | .content | tostring | select(contains($t))] | length' "$REQ"; }
+  # 한도(12초)가 오기 전에 표식 sleep 이 1개 돌고 있어야 한도 뒤의 0개가 끝낸 결과다 (양성 대조). pi 는 뒤에서 돌리고 표식 수를 짧게 되풀이해서 본다
+  OXY_SUBAGENT_MAX_MS=12000 OXY_JOBS_SWEEP_MS=500 run sub-limit & pid=$!
+  before=0
+  for _ in $(seq 8); do before=$(lsleeps); [[ "$before" == 1 ]] && break; sleep 0.5; done
+  wait "$pid" || true; REQ="$REQLOG"   # 뒤에서 돈 run 의 REQ 는 이 셸에 없다
+  sleep 2; left=$(lsleeps); lsleep_clean
+  conv=$(jq -rs "last | $CONV" "$REQ"); req=$(nreq)
+  log=$(ls -t "$TMP/agent/jobs/"run-*/logs/job-1.log 2>/dev/null | head -1)
+  # 이유는 완료 알림 한 건에 실린다 (따로 알리는 글이 없으므로 모델 턴이 한 번 더 열리지 않는다: 요청은 시작 · 도구 결과 · 완료 알림 뒤 3번)
+  chk "점검: 총 시간 한도를 넘은 subagent 는 끝나고, 완료 알림 한 건에 이유가 실려 모델 요청에 들어감" '[[ "$conv" == *"[oxy-jobs] job-1 (scout: scenario:env-sleep long) stopped in"* && "$conv" == *"was stopped because it reached its time limit of 12 seconds."* ]]'
+  chk "점검: 끝낸 subagent 의 손자 표식 sleep 은 한도 전 $before 개 → 뒤 0개, 작업 로그에 무엇을 왜 끝냈는지 한 줄" '[[ "$before" == 1 && "$left" == 0 && -n "$log" && "$(cat "$log")" == *"[oxy-jobs] stopped job-1 and its processes: time limit 12s"* ]]'
+  n=$(user_mentions "time limit of 12 seconds")
+  # -p 에서는 예전의 별도 알림도 완료 알림과 한 메시지로 나가 요청 수로는 가려지지 않는다(요청 $req 회). 별도 알림이 모델을 깨우는 것은 단위 시험이 본다
+  chk "점검: 한도 이유는 사용자 메시지 한 건에 한 번만 ($n)" '[[ "$n" == 1 ]]'
+  # 출력 없이 2초 넘은 background: 알림이 모이는 사이 작업이 끝나면 "아직 실행 중" 알림은 버린다 (거짓 알림 없음)
+  OXY_JOBS_IDLE_NOTICE_MS=2000 OXY_JOBS_SWEEP_MS=500 run bg-idle
+  conv=$(jq -rs "last | $CONV" "$REQ")
+  chk "점검: 대화가 끝나기 전에 이미 끝난 background 의 무출력 알림은 버려지고 완료 알림만 들어감" '[[ "$conv" != *"has printed no output"* && "$conv" == *"[oxy-jobs] job-1 done (exit 0)"* ]]'
+  # 양성 대조: 같은 시나리오에서 기다리는 시간을 줄여 작업이 아직 실행 중일 때 내보내면 알림이 들어간다
+  OXY_JOBS_IDLE_NOTICE_MS=2000 OXY_JOBS_SWEEP_MS=500 OXY_JOBS_WAIT_MS=3500 run bg-idle
+  conv=$(jq -rs "last | $CONV" "$REQ")
+  n=$(user_mentions "has printed no output for 2 seconds")
+  chk "점검: 아직 실행 중인 background 의 무출력 알림은 모델 요청에 한 번 들어가고, 작업은 끝까지 감 ($n)" '[[ "$n" == 1 && "$conv" == *"[oxy-jobs] job-1 is still running but has printed no output for 2 seconds: echo idle-start; sleep 5; echo idle-done"* && "$conv" == *"[oxy-jobs] job-1 done (exit 0)"* ]]'
+}
+if [[ "${OXY_E2E_ONLY:-}" == joblimits ]]; then
+  job_limits_section
+  (( F == 0 )) && log "E2E(주기 점검만) 통과" || die "E2E(주기 점검만) 실패 $F 건"
+  exit 0
+fi
+
 run env
 chk "최종 응답 수신"                         '[[ "$out" == *MOCK-DONE* ]]'
 chk "bash 도구가 Git Bash(Msys)에서 실행"      '[[ "$out" == *hello-from-Msys* ]]'
@@ -272,6 +310,7 @@ chk "실시간 활동: 긴 도구 동안에도 live.json 이 5초마다 갱신" 
 reclaim_section
 orphan_section
 bash_timeout_section
+job_limits_section
 
 # oxy-flow: 별도 git 작업 폴더 (위 시나리오들은 OXY_FLOW=off 로 실행해 서로 영향을 주지 않게 한다)
 FW="$TMP/flowwork"; mkdir -p "$FW"; (cd "$FW" && git init -q)

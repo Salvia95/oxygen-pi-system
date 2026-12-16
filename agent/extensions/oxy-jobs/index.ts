@@ -11,6 +11,9 @@
  * 환경변수: OXY_LLM_MAX_CONCURRENT (subagent 동시 실행, 기본 2), OXY_JOBS_MAX_CONCURRENT (bash 작업, 기본 4),
  *           OXY_SUBAGENT_MAX_DEPTH (기본 1: subagent 안에서는 subagent 를 쓰지 않음), OXY_VLLM_METRICS=on (혼잡 시 시작 대기),
  *           OXY_JOBS_WAIT_MS (비대화형에서 작업을 기다리는 최대 시간, 기본 30분), 끄기 OXY_JOBS=off
+ * 수명 관리 (docs/job-lifecycle-spec.md §4 §5, sweep.ts): OXY_JOBS_SWEEP_SEC (점검 간격, 기본 30), OXY_JOBS_IDLE_NOTICE (background 무출력 알림 분, 기본 10),
+ *           OXY_SUBAGENT_IDLE_NOTICE (subagent 진행 없음 알림 분, 기본 15), OXY_SUBAGENT_MAX_MINUTES (subagent 총 시간 한도 분, 기본 60),
+ *           OXY_JOBS_LOG_MAX_MB (작업 로그 상한, 기본 20). 시험 전용 밀리초 값: OXY_JOBS_SWEEP_MS · OXY_JOBS_IDLE_NOTICE_MS · OXY_SUBAGENT_IDLE_NOTICE_MS · OXY_SUBAGENT_MAX_MS
  */
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
@@ -24,6 +27,7 @@ import { inspect } from "../oxy-bash-guard.ts";
 import { clip } from "../oxy-context-budget.ts";
 import { type Job, JobManager, bashJobScript, bashKiller, fmtDuration, isStopped } from "./manager.ts";
 import { reclaimRuns } from "./reclaim.ts";
+import { createNotifier, createSweeper, fileIo, noteLeftover, reclaimMessage, sweepConfig, sweepJobs } from "./sweep.ts";
 import { type ControlResult, ControlInbox, StateWriter, pruneRuns, subRunFromEnv } from "./state.ts";
 import { type AgentDef, type LevelTarget, loadAgents, runSubagent } from "./subagent.ts";
 import { harnessRoot, INHERIT_ENV, sharedLlm } from "../oxy-llm.ts";
@@ -76,6 +80,7 @@ export default async function (pi: ExtensionAPI) {
   const mgr = adopted ?? new JobManager(join(agentDir, "jobs"), {
     maxBash: envInt("OXY_JOBS_MAX_CONCURRENT", 4),
     maxAgents: envInt("OXY_LLM_MAX_CONCURRENT", 2),
+    logMaxBytes: envInt("OXY_JOBS_LOG_MAX_MB", 20) * 1024 * 1024,
     ...(subRun ? { runDir: subRun } : {}),
   });
   const depth = Number(process.env.OXY_SUBAGENT_DEPTH ?? 0);
@@ -156,11 +161,12 @@ export default async function (pi: ExtensionAPI) {
   // ---------------------------------------------------------------- 완료 알림
   const summary = (j: Job, max = 4000) => {
     const dur = fmtDuration((j.endedAt ?? Date.now()) - (j.startedAt ?? j.createdAt));
+    const why = j.stopNote ? `\n${j.stopNote}` : "";   // 시스템이 끝낸 이유는 이 완료 알림 한 건에 실린다
     if (j.kind === "agent") {
-      return `[oxy-jobs] ${j.id} (${j.label}) ${j.state} in ${dur}, ${j.usage?.turns ?? 0} turns:\n${clip(j.result ?? "", max, "See the job log for the full answer.")}`;
+      return `[oxy-jobs] ${j.id} (${j.label}) ${j.state} in ${dur}, ${j.usage?.turns ?? 0} turns:${why}\n${clip(j.result ?? "", max, "See the job log for the full answer.")}`;
     }
     const tail = j.tail.filter((l) => l.trim()).slice(-15).join("\n");
-    return `[oxy-jobs] ${j.id} ${j.state} (exit ${j.exitCode ?? "-"}) after ${dur}: ${j.label}\nlast output:\n${clip(tail, max, "Use background action=output for more.")}`;
+    return `[oxy-jobs] ${j.id} ${j.state} (exit ${j.exitCode ?? "-"}) after ${dur}: ${j.label}${why}\nlast output:\n${clip(tail, max, "Use background action=output for more.")}`;
   };
   const reportHere = (j: Job) => {
     if (j.reported || !interactive) return;   // 비대화형은 agent_before_settle 에서 모아서 알린다
@@ -169,6 +175,11 @@ export default async function (pi: ExtensionAPI) {
       pi.sendMessage({ customType: "oxy-jobs", content: summary(j), display: true }, { triggerTurn: true, deliverAs: "followUp" });
     } catch { j.reported = false; }           // 바뀐 세션의 pi 면 다음 세션이 알린다 (예외로 pi 가 죽지 않게)
   };
+  // 주기 점검의 의심 알림(무출력 · 멈춤 · 진행 없음): 대답을 시키지 않고 다음 요청에 실려 간다. 비대화형은 agent_before_settle 에서 모아서 넘긴다.
+  // 시간 한도로 끝낸 것은 여기서 알리지 않는다: 완료 알림이 이유와 함께 알린다 (sweep.ts)
+  const notifier = createNotifier((m, how) => pi.sendMessage(m, how), () => interactive);
+  const sweepCfg = sweepConfig();
+  const sweeper = createSweeper(Boolean(subRun), sweepCfg.intervalMs, () => sweepJobs(mgr.list(), fileIo(mgr, { notify: notifier.notify }), sweepCfg, Date.now()));
   const self = { report: reportHere };
   // 예전 세션에서 시작한 작업도 지금 세션으로 알린다
   const report = (j: Job) => (SHARED.current && SHARED.current !== self ? SHARED.current.report(j) : reportHere(j));
@@ -194,6 +205,10 @@ export default async function (pi: ExtensionAPI) {
       const code: number = await new Promise((r) => { proc.on("close", (c) => r(c ?? 1)); proc.on("error", () => r(1)); });
       job.exitCode = code;
       if (!isStopped(job)) job.state = code === 0 ? "done" : "failed";
+      // 끝났는데 그 MSYS 그룹에 남은 프로세스는 끝내지 않고 알리기만 한다 (D8: 서버를 일부러 띄운 경우가 있다)
+      if (process.platform === "win32") {
+        await noteLeftover(job, w, sh, pidFile);
+      }
       w.line(`[exit ${code}]`);
     } finally {
       job.endedAt = Date.now();
@@ -345,10 +360,11 @@ export default async function (pi: ExtensionAPI) {
     const pending = mgr.active().filter((j) => j.notify);
     if (pending.length) await mgr.waitAll(pending, envInt("OXY_JOBS_WAIT_MS", 30 * 60 * 1000));
     const done = mgr.unreported();
-    if (!done.length) return undefined;
+    const stalled = notifier.drain((id) => mgr.get(id));
+    if (!done.length && !stalled.length) return undefined;
     for (const j of done) j.reported = true;
     return {
-      entries: [...event.entries, { type: "custom_message", customType: "oxy-jobs", content: done.map((j) => summary(j)).join("\n\n"), display: true }],
+      entries: [...event.entries, { type: "custom_message", customType: "oxy-jobs", content: [...stalled, ...done.map((j) => summary(j))].join("\n\n"), display: true }],
       continue: true,
     };
   });
@@ -399,12 +415,17 @@ export default async function (pi: ExtensionAPI) {
     if (!subRun) {
       try {
         const r = reclaimRuns(mgr.jobsDir, { shell: shellPath(agentDir), except: [mgr.runDir] });
-        if (r.killed) mgr.reclaim.note(`이전 세션이 남긴 작업 ${r.killed}개를 정리했습니다`);
+        if (r.killed) {
+          mgr.reclaim.note(`이전 세션이 남긴 작업 ${r.killed}개를 정리했습니다`);
+          // 모델에만 알린다 (화면에 줄을 더하지 않고, 대답을 시키지 않는다: 다음 턴에 맥락으로 들어간다)
+          try { const n = reclaimMessage(r.killed); pi.sendMessage(n.message, n.how); } catch { /* 알리지 못해도 회수는 끝났다 */ }
+        }
         pruneRuns(mgr.jobsDir, 20, [mgr.runDir, ...r.pending]);
         mgr.pruneLogs();
       } catch { /* 회수 · 정리 실패는 무시: 지우지 않고 다음 세션이 다시 본다 */ }
     }
     startMonitorState(ctx);
+    sweeper.start();
     render();
   });
   pi.on("turn_start", async (_e: any, ctx: any) => { remember(ctx); startMonitorState(ctx); });
@@ -417,6 +438,7 @@ export default async function (pi: ExtensionAPI) {
       uiCtx = null;
     } else { mgr.stopAll(); mgr.reclaim.close(); }
     if (timer) clearInterval(timer);
+    sweeper.stop();
     process.off("exit", stopJobsOnExit);
     inbox?.close(); inbox = null;
     writer?.close(); writer = null;

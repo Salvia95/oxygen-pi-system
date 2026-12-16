@@ -2,7 +2,7 @@
 // 끝내는 것은 reclaim.json 에 기록된 pid 가운데 신원이 "same" 인 것뿐이다 (_lib/proc.ts): 이름 · 명령줄 · 포트로 찾지 않는다.
 // 판정하지 못하면(unknown) 아무것도 끝내지 않고 그 폴더를 남긴다 (정리하지 않는다). 다음 세션이 다시 본다.
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { writeAtomic } from "../_lib/common.ts";
 import { forgetProcess, kernelAlive, processState, processStates } from "../_lib/proc.ts";
@@ -119,6 +119,8 @@ export function reclaimRuns(jobsDir: string, opts: { shell: string; except?: str
       it.e.ended = true;
       (it.file.reclaimed ??= []).push({ id: it.e.id, at: Date.now() });
       res.killed++;
+      // 무엇을 왜 끝냈는지 그 작업의 로그에 한 줄 (docs/job-lifecycle-spec.md 원칙 7)
+      try { appendFileSync(join(it.dir, "logs", `${it.e.id}.log`), `[oxy-jobs] stopped ${it.e.id} and its processes: the pi that started it had exited\n`); } catch { /* 로그가 없어도 회수는 끝난 것 */ }
     });
     for (const f of files) { f.file.closed = !unfinished; writeReclaim(f.dir, f.file); }
     if (unfinished) { res.pending.push(dir); continue; }

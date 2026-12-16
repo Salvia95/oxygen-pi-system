@@ -170,6 +170,7 @@ export async function runSubagent(mgr: JobManager, job: Job, agent: AgentDef, ta
       }
     };
     proc.stdout.on("data", (d) => {
+      job.lastActivityAt = Date.now();   // 자식 pi 의 이벤트(턴 · 도구 · 토큰)는 진행이다 (sweep.ts)
       buf += d.toString();
       const lines = buf.split("\n");
       buf = lines.pop() ?? "";

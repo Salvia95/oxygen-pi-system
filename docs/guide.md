@@ -317,6 +317,17 @@ LLM 요약(compaction)에 기대지 않고, **작업 기록 파일**로 컨텍�
   bash 작업은 시작할 때 적어 둔 MSYS 프로세스 그룹을, subagent 는 자식 pi 트리 안의 MSYS 프로세스 그룹(`ps -W`)을 먼저 끝낸다. 자가진단이 남은 subagent 프로세스를 찾아 알린다.
 - 켜기/끄기·혼잡 감지·동시 실행 수는 Tweak 의 확장 기능 · 실행 제한에서 변경한다 (`OXY_JOBS=off` 로 끔).
 
+작업 시간과 로그 (값은 환경변수로 바꾼다):
+
+- **subagent 자동 중지**: subagent 가 60분을 넘기면 pi 가 그 subagent 를 멈추고, 완료 알림에서 모델에게 "시간 한도에 도달해 멈췄다"고 알립니다. 값은 `OXY_SUBAGENT_MAX_MINUTES` (분, 기본 60).
+- **멈춘 것 같을 때 알림**: 알리기만 하고 작업은 끝내지 않습니다. 작업마다 한 번만 알립니다.
+  - background 작업이 10분 동안 출력이 없으면 알립니다 (`OXY_JOBS_IDLE_NOTICE`, 분, 기본 10).
+  - subagent 가 15분 동안 진행이 없으면 알립니다 (`OXY_SUBAGENT_IDLE_NOTICE`, 분, 기본 15).
+  - 알림이 나가기 전에 작업이 끝났다면 알리지 않습니다.
+  - 점검은 30초마다 합니다 (`OXY_JOBS_SWEEP_SEC`, 초, 기본 30).
+- **로그 크기 제한**: 작업 로그 하나는 20MB 를 넘으면 앞부분을 버리고 뒷부분만 남깁니다. 잘린 로그의 첫 줄에 그렇게 적힙니다. 값은 `OXY_JOBS_LOG_MAX_MB` (MB, 기본 20).
+- **일반 bash 시간 제한**: `background` 를 쓰지 않는 bash 명령은 120초가 지나면 끝납니다 (`OXY_BASH_TIMEOUT`, 초). 모델이 더 길게 달라고 해도 600초까지만 됩니다 (`OXY_BASH_TIMEOUT_MAX`, 초). 더 오래 걸리는 명령은 `background` 로 실행해야 합니다.
+
 ## 도구별 skill (`agent/skill-library/` → `agent/skills/`)
 
 skill 이름은 도구가 아니라 **용도** 기준이고, description 은 "무엇을 · 언제 쓰는지"를 구체적으로 적는다.

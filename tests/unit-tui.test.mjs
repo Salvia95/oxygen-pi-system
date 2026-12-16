@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import test from "node:test";
-import { existsSync, readFileSync, readdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -672,4 +672,40 @@ test("설치 폴더에서 업데이트 (tui-spec §13): 번들 판정 · zip 무
     assert.equal(U.cleanupOldUpdates(tmp), 2);
     assert.deepEqual(readdirSync(tmp).sort(), ["keep.txt", "oxygen-pi-update-1.sh"]);
   } finally { rmSync(box, { recursive: true, force: true }); }
+});
+
+// ---- LLM · MCP 시간 값 (docs/job-lifecycle-spec.md D6 · D7)
+test("render-config: settings.json 에 LLM 요청 시간 httpIdleTimeoutMs 300000 을 명시해 쓴다", async () => {
+  const { renderConfig } = await import("../scripts/render-config.mjs");
+  const { cpSync } = await import("node:fs");
+  const root = join(import.meta.dirname, "..");
+  const dir = mkdtempSync(join(tmpdir(), "oxyrc-idle-"));
+  try {
+    cpSync(join(root, "agent", "templates"), join(dir, "templates"), { recursive: true });
+    renderConfig(dir, { OXY_SHELL_PATH: "C:/bash.exe" }, { root });
+    assert.equal(JSON.parse(readFileSync(join(dir, "settings.json"), "utf8")).httpIdleTimeoutMs, 300000);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("연결 저장: dbhub.toml 의 query_timeout 이 mcp.json 의 timeout 보다 짧다 (50초 + dbhub 여유 5초 < 60초)", async () => {
+  const { dbhubToml, saveConnections } = await import("../installer/connections.mjs");
+  const conns = [
+    { id: "pg1", type: "postgres", host: "h", database: "d", user: "u", dbhub: true },
+    { id: "lite", type: "sqlite", file: "C:/x/a.db", dbhub: true },
+  ];
+  const toml = dbhubToml(conns, () => false);
+  assert.equal(toml.match(/^query_timeout = 50$/gm)?.length, 2);   // 연결마다 하나
+  const root = mkdtempSync(join(tmpdir(), "oxyroot-"));
+  const agent = join(root, "agent");
+  try {
+    const entry = join(root, "vendor", "dbhub", "node_modules", "@bytebase", "dbhub", "dist");
+    mkdirSync(entry, { recursive: true });
+    writeFileSync(join(entry, "index.js"), "");
+    saveConnections(root, agent, conns);
+    const outer = JSON.parse(readFileSync(join(agent, "mcp.json"), "utf8")).mcpServers.dbhub.timeout;
+    const inner = Number(readFileSync(join(agent, "dbhub.toml"), "utf8").match(/^query_timeout = (\d+)$/m)[1]);
+    assert.equal(outer, 60);
+    // dbhub 의 클라이언트 기한은 query_timeout + 5초: 그것도 pi 의 MCP 제한보다 짧아야 한다
+    assert.ok(inner + 5 < outer, `${inner} + 5 < ${outer}`);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
