@@ -5,10 +5,19 @@
 source "$(dirname "${BASH_SOURCE[0]}")/../scripts/lib.sh"
 NODE="$OXY_HOME/runtime/node/node.exe"
 PORT="${1:-18098}"
-SB="$(mktemp -d)"; trap 'kill "${MOCK_PID:-}" 2>/dev/null || true; rm -rf "$SB"' EXIT
+SB="$(mktemp -d)"; trap 'kill "${MOCK_PID:-}" "${STRICT_PID:-}" 2>/dev/null || true; rm -rf "$SB"' EXIT
 I="$SB/LocalAppData/Programs/oxygen-pi"
 "$NODE" "$(winpath "$OXY_HOME/tests/mock-vllm.mjs")" "$PORT" "$(winpath "$SB/req.jsonl")" >/dev/null & MOCK_PID=$!
-for _ in $(seq 50); do curl -fs "http://127.0.0.1:$PORT/v1/models" >/dev/null 2>&1 && break; sleep 0.1; done
+# mock 이 직접 떴는지 확인한다: 포트를 이미 다른 서버가 쓰면 mock 은 바로 종료하는데, 응답만 보면 그 서버를 mock 으로 착각한다
+wait_mock() { # <pid> <port>
+  local _
+  for _ in $(seq 50); do curl -fs "http://127.0.0.1:$2/v1/models" >/dev/null 2>&1 && break; sleep 0.1; done
+  sleep 0.2
+  if ! kill -0 "$1" 2>/dev/null || ! curl -fs "http://127.0.0.1:$2/v1/models" >/dev/null 2>&1; then
+    echo "mock vLLM 을 127.0.0.1:$2 에 띄우지 못함 (포트 사용 중?)" >&2; exit 1
+  fi
+}
+wait_mock "$MOCK_PID" "$PORT"
 
 F=0
 # LLM 연결은 agent/llm.json (jq.exe 는 CRLF 로 출력하므로 \r 제거), 키는 agent/secrets.json 의 llm/<연결 id> (DPAPI)
@@ -136,7 +145,7 @@ INSTALLER="$I/installer/tweak.mjs" run "Tweak: DB 연결 추가" "$I/runtime/nod
 chk "Tweak 종료코드 0"                         '[[ $RC == 0 ]]'
 chk "연결 테스트 성공"                            'grep -q "tdb 접속  성공" "$SB/out.txt"'
 chk "usql.yaml / dbhub.toml / mcp.json 생성"     '[[ -f "$I/agent/usql.yaml" && -f "$I/agent/dbhub.toml" && -f "$I/agent/mcp.json" ]]'
-chk "mcp.json 이 설치 위치의 dbhub 를 가리킴"     'grep -q "$(winpath "$I" | sed "s|\\|/|g")/vendor/dbhub" "$I/agent/mcp.json"'
+chk "mcp.json 이 설치 위치의 dbhub 를 가리킴"     'grep -qF "$(winpath "$I")/vendor/dbhub" "$I/agent/mcp.json"'
 chk "설치된 usql 래퍼로 이름 붙은 연결 조회"        '[[ "$(bash "$I/wrappers/usql" tdb -w -q --csv -c "select count(*) as n from t" | tail -1)" == 2 ]]'
 
 # 3-2) Tweak: 항목 하나씩 (순서 무관) — GitLab 연결만 변경 → 실행 제한 값 하나만 변경 → 종료. 나머지 설정은 그대로여야 한다
@@ -163,7 +172,7 @@ chk "Tweak 셸: WT 프로필을 PowerShell 로 다시 만듦"  'grep -qE "powers
 #            / 컨텍스트 · 응답 최대 길이 그대로 ×2 / 계열 그대로 ×2 / 재시도 그대로 / 제외 파라미터 그대로 / 동시 요청 수 3 (저장) / 5 ← 이전 / 10 종료
 SPORT=$((PORT + 1))
 MOCK_TPM=8000 MOCK_STRICT_PARAMS=repetition_penalty "$NODE" "$(winpath "$OXY_HOME/tests/mock-vllm.mjs")" "$SPORT" "$(winpath "$SB/req2.jsonl")" >/dev/null & STRICT_PID=$!
-for _ in $(seq 50); do curl -fs "http://127.0.0.1:$SPORT/v1/models" >/dev/null 2>&1 && break; sleep 0.1; done
+wait_mock "$STRICT_PID" "$SPORT"
 INSTALLER="$I/installer/tweak.mjs" run "Tweak: LLM 연결 편집 (엄격한 게이트웨이)" "$I/runtime/node/node.exe" 1 1 1 "http://127.0.0.1:$SPORT" "" "" "1,2" "" "" "" "" "" "" "" "" 3 5 10
 chk "Tweak LLM 편집: 종료코드 0"                     '[[ $RC == 0 ]]'
 chk "게이트웨이 판정: 거부된 repetition_penalty 만 제외"   '[[ "$(lj ".connections[0].request.dropParams | join(\",\")")" == repetition_penalty ]] && grep -q "repetition_penalty: 서버에서 지원하지 않아" "$SB/out.txt"'
