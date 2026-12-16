@@ -26,7 +26,8 @@
 | `flow-rollback` | `docs/flow-rollback-spec.md` Completed Flow · Task 단위 롤백 · 그림자 저장소 (Before Commit Task 대체) | 검증 | 사용자: 모니터 pane 에서 r · u 화면 확인 | 확인되면 `완료` (부모). 실제 Haiku 로 4단계 확인함 | 2026-11-14 | cfec477 16ee6b8 6500822 09d1780 4593e19 | 2026-11-14 |
 | `rate-limit` | `docs/rate-limit-spec.md` 연결별 RPM · TPM 한도 대기 (프로세스 공유, 푸터 · Flow Monitor 표시) | 검증 | 사용자: 실제 vLLM 에서 한도를 걸어 화면 확인 | 확인되면 `완료` (부모) | 2026-11-14 | 67e8b3c dc4d55d 3ebf058 0a79c01 | 2026-11-14 |
 | `upgrade-check` | `docs/upgrade-check-spec.md` 구성요소 업데이트 검증 (영향 표 · pi 계약 · 타입 · 도구 확인 · `just upgrade-check`) | 완료 | – | 없음 (ast-grep 0.51.3 은 사용자 결정으로 유지, 2026-11-20) | 2026-11-20 | 0cf12e7 | 해당 없음 |
-| `pi-upgrade` | `docs/upgrade-check-spec.md` §8 pi 단독 업데이트의 빈틈 (Node 요구 버전 · 도구 이름 검사, 설치본 npm 폴더 바꿔 넣기) | 완료 | – | 커밋 (부모) | 2026-12-14 | – | 해당 없음 |
+| `pi-upgrade` | `docs/upgrade-check-spec.md` §8 pi 단독 업데이트의 빈틈 (Node 요구 버전 · 도구 이름 검사, 설치본 npm 폴더 바꿔 넣기) | 완료 | – | 없음 | 2026-12-14 | a6ce653 | 해당 없음 |
+| `job-lifecycle` | `docs/job-lifecycle-spec.md` 작업 수명 관리 (비정상 종료 뒤 남은 셸 · subagent 회수, 작업 유형별 시간 제한) | 구현 | – | 단계 A (`/1` ~ `/5`) 완료, 커밋 대기 (부모). 다음 단계 B `/6` 주기 점검 (cli-harness-implementer) · `/10` LLM · MCP 값. 미승인 승인 지점: 단계 5 · 9 실제 모델 (과금 LLM, 크레딧 없음) · 단계 7 · 8 · 마무리 실측의 사용자 화면 캡처 · 설치본 반영 | 2026-12-16 | 안 됨 | 안 됨 |
 
 ## 단계
 
@@ -94,6 +95,16 @@
 | `pi-upgrade/1` | Node 요구 버전 검사 (§8.2 C4, D2) | 완료 | `just contract` `pi 계약 검사 통과` · 단위 `# pass 19` `# fail 0` · `타입 검사 통과` · 위생 (HEAD 691af3d + 미커밋, 2026-12-14 부모) | engines `>=99.0.0` 임시 복사본에서 `FAIL` · 종료코드 1 (2026-12-14) | `tests/upgrade-check/pi-contract.mjs` `docs/upgrade-check-spec.md` §8.2 |
 | `pi-upgrade/2` | 도구 이름 검사 (§8.3 C5) | 완료 | `just contract` `PASS 도구 이름 8개` · 단위 `# pass 19` `# fail 0` (HEAD 691af3d + 미커밋, 2026-12-14 부모) | `scout.md` 에 `search_web` 을 넣은 임시 폴더에서 `FAIL` · 종료코드 1 (2026-12-14) | `tests/upgrade-check/pi-contract.mjs` `docs/upgrade-check-spec.md` §8.3 |
 | `pi-upgrade/3` | 설치본 업데이트에서 npm 패키지 폴더 바꿔 넣기 (§8.4, D1) | 완료 | 단위 `tests/unit-tui.test.mjs` `# pass 31` `# fail 0` (고치기 전 FAIL 확인) · `타입 검사 통과` · 위생 (HEAD 691af3d + 미커밋, 2026-12-14 부모). 설치 흐름 `설치 TUI 테스트 통과` (`just upgrade-check pi`, HEAD 7065150 + 미커밋, 2026-12-15 부모) | `PASS 업데이트: vendor/pi 를 바꿔 넣음 (예전 패키지 폴더 없음 · pi 실행)`. 고치기 전 FAIL 은 단위로만 (설치 흐름은 메모리 부족으로 중단) (2026-12-15) | `installer/system.mjs` `docs/upgrade-check-spec.md` §8.4 |
+| `job-lifecycle/1` | 유형별 작업 시간 분포 수집 (§8 1, 결정 근거, 읽기만) | 완료 | 해당 없음 (실측만) | 기존 기록만 읽음 (2026-12-16, harness-engineer): 설치본 실행 폴더 23 · 작업 61, 저장소 5 · 0. 근거가 된 유형은 빌드 31건 (중앙값 35.9초 · 90% 1.6분 · 최대 26.1분) · 시험 14건 (최대 58.2초). 서버 9건 · subagent 6건 (모두 시작 직후 실패) · foreground bash 기록 없음 → 그 값은 시작값 그대로. `closed:false` 15/23 | `docs/job-lifecycle-spec.md` §5 |
+| `job-lifecycle/2` | 프로세스 신원 판정 (§3.1) | 완료 | 단위 `# pass 123` `# fail 0` (새 시험 3개, 고치기 전 `expected: false, actual: true` FAIL 확인) · `E2E 통과` · `타입 검사 통과` · `pi 계약 검사 통과` · 위생 (HEAD a6ce653 + 미커밋, 2026-12-16 cli-harness-implementer, 부모가 `unit-extensions` `# pass 73` · 타입 다시 확인) | Q5: `Get-CimInstance` 한 번 약 0.9초 (pid 여럿 묶어도 0.93초), CIM 생성 시각과 node 시작 시각 차 61ms → 오차 2초로 충분 (2026-12-16) | `agent/extensions/_lib/proc.ts` (판정 4곳: `pruneRuns` · flow 락 · 모니터 · `oxy-rate`) |
+| `job-lifecycle/3` | 비정상 종료 뒤 회수 · 충돌 시뮬레이션 (§3.2) | 완료 | 단위 `# pass 124` `# fail 0` · `E2E 통과` (82 PASS, 새 `회수:` 5개) · `타입 검사 통과` · `pi 계약 검사 통과` · 위생 (HEAD a6ce653 + 미커밋, 2026-12-16 cli-harness-implementer, 부모가 단위 · 타입 다시 확인) | 시뮬레이션 `OXY_E2E_ONLY=reclaim bash tests/e2e-mock.sh` (`tests/rpc-reclaim.mjs`): pi 만 `taskkill /F /PID` → 표식 sleep 남음 → 새 세션이 약 7초 뒤 회수 0개, 살아 있는 다른 실행은 그대로, `-p` 도 같음. 고치기 전 `"leaked":true,"reclaimed":false` FAIL 3 (2026-12-16). 하네스도 구현 담당이 씀 (부모 배정) | `agent/extensions/oxy-jobs/reclaim.ts` · `reclaim.json` |
+| `job-lifecycle/4` | subagent 의 남은 작업 (§3.3, D12: 분리하지 않고 OS 종료 + 다음 세션 회수 · exit 훅) | 완료 | 단위 `# pass 124` `# fail 0` · `E2E 통과` (새 `subagent 회수` 4개) · `타입 검사 통과` · `pi 계약 검사 통과` · 위생 (HEAD a6ce653 + 미커밋, 2026-12-16 cli-harness-implementer, 부모가 단위 · 타입 다시 확인) | 시뮬레이션 `OXY_E2E_ONLY=orphan` (65초): 본 대화 pi 만 `taskkill /F /PID` → 자식 pi 즉시 없음, 표식 sleep 남음 → 새 세션 회수 약 7초 뒤 0개, `sub/` 기록 닫힘, 대화형 · `-p` 같음. Q6 확인 (libuv job). 분리 안은 고치기 전 FAIL 2 → 통과까지 확인했으나 사용자가 고르지 않음 (D12). exit 훅은 자동 시험 없음 (2026-12-16) | `agent/extensions/oxy-jobs/index.ts` exit 훅 · `tests/rpc-orphan.mjs` |
+| `job-lifecycle/5` | foreground bash 기본 시간 제한 (§5, D1) · 손자 정리 (Q2, D13) | 완료 | 단위 `# pass 128` `# fail 0` (새 시험, 고치기 전 모듈 없음 FAIL) · `E2E 통과` (92 PASS) · `타입 검사 통과` · `pi 계약 검사 통과` (새 `bash 도구 다시 등록` 줄) · 위생 (HEAD a6ce653 + 미커밋, 2026-12-16 cli-harness-implementer, 부모가 단위 · 타입 · 계약 다시 확인) | mock E2E: 기본 → 3초 · 상한 9999 → 4초 · 낮은 값 2 → 2초에 끝남 + background 안내, 대화 기록에 넣은 `timeout` 없음, 표식 sleep 0개 (기본 · 상한 · 낮은 값), RPC 중단도 0개. 고침 파일을 빼면 1개씩 남아 FAIL (음성 대조). 한글 · 공백 경로의 pid 파일 접두사 동작 (부모, Git Bash). 안내 문구의 실제 모델 확인은 단계 9 (과금, 미승인) (2026-12-16) | `agent/extensions/oxy-bash-timeout.ts` · `oxy-bash-override.ts` · `_lib/fgbash.ts` |
+| `job-lifecycle/6` | 주기 점검 · 멈춤 알림 · 총 시간 한도 (§4, 단계 B) | 예정 | – | – | – |
+| `job-lifecycle/7` | 옆 pane 닫기 · 작업 로그 상한 (§4) | 예정 | – | – | – |
+| `job-lifecycle/8` | Tweak 실행 제한 행 (§6, tui-spec 절 승인 뒤) | 예정 | – | – | – |
+| `job-lifecycle/9` | background 의 service · timeout 인자 (D3, 승인 필요: 과금 LLM, 2026-12-16 미승인: API 크레딧 없음) | 예정 | – | – | – |
+| `job-lifecycle/10` | LLM · MCP 시간 값 (§5, D6 · D7) | 예정 | – | – | – |
 
 ## 메모
 
@@ -118,6 +129,13 @@
 `skill-eval`
 - 사용자 요청이 있을 때만 재개한다. `tests/skill-eval/README.md` 의 진행 표를 `results.json`(before 13개)과 맞췄다.
 - 이어서 잴 때 측정 모델이 before 13개와 같아야 한다 (Groq `qwen/qwen3.8-27b`). `results.json` 에는 모델이 적혀 있지 않다.
+
+`job-lifecycle`
+- 2026-12-16 초안 (harness-engineer). 미커밋 파일: `docs/job-lifecycle-spec.md` (새로), 이 진행판의 `job-lifecycle` 행 · 단계 행.
+- `job-lifecycle/1` 은 구현이 아니라 §10 결정의 근거라 명세가 `초안` 일 때 넘길 수 있다. 설치본 기록은 읽기만 하고 명령 글은 보고하지 않는다.
+- 2026-12-16 T2 · T3: 사용자 "권장안대로 진행할게, 단계 1은 기존 내역이 있다면 수집하고 없으면 지금은 API 크레딧 문제로 연결 방법이 없으니 바로 구현에 착수해줘" (부모가 전한 원문). D1 ~ D11 권장안, D10 은 Q7 실측 뒤, §9 범위 밖 확인 — 명세 머리의 결정된 사항. 같은 날 `job-lifecycle/2` 를 넘겨 명세는 `승인` 을 거쳐 `구현` 이다.
+- 미승인 (그때 따로 묻는다): 단계 5 · 9 의 실제 모델 확인 (과금 LLM, 크레딧 없음 — 그때까지 background 는 D3 (b) 처럼 동작), 단계 7 · 8 · 마무리 실측의 사용자 화면 캡처, 설치본 반영.
+- 미커밋 파일: `docs/job-lifecycle-spec.md` (새로), 이 진행판의 `job-lifecycle` 행 · 단계 행 · 메모 · 회고 줄, `job-lifecycle/2` 의 코드 · 시험 (cli-harness-implementer 보고로 채움).
 
 `agents` · `dev-process`
 - `완료` 조건: 다음 위임 한 번에서 부모가 `.claude/rules/project-constraints.md` 와 `docs/dev-process.md` §4 로 넘기고, 에이전트가 새 보고 항목(결과 줄 · 기준 · 확인한 것과 추측 · 뺀 검사)으로 돌려주고, 부모가 이 진행판에 옮긴 것을 확인했을 때.
@@ -146,3 +164,4 @@
 - 2026-11-13 `monitor-tui/5`: 실제 LLM 실측에서 모니터가 `flow.json` 을 읽는 순간 oxy-flow 의 쓰기(이름 바꾸기)가 Windows EPERM 으로 실패. mock E2E 는 모니터 pane 을 띄우지 않아 놓쳤다. → 공용 `writeAtomic` 으로 다시 시도, 동시 읽기 단위 시험 추가 (회고: 다른 프로세스가 읽는 파일을 쓰는 코드는 동시 읽기 시험을 둔다).
 - 2026-11-20 `upgrade-check/5`: 여유 메모리 1.1GB 에서 전체 실행의 Rust · E2E · 설치 흐름이 0초 · 빈 출력으로 FAIL (프로세스가 뜨지 못함), 이유가 로그에 없었다. → `tests/upgrade-check/run.mjs` 가 실행 오류 · 신호를 결과 줄로 남긴다. 전체 실행은 약 15분이라 메모리 여유를 보고 돌린다.
 - 2026-11-20 `upgrade-check/4`: 새 도구 확인이 처음 실행에서 진짜 결함(`glab api --jq`, glab 1.128.0 에 없음)을 찾았다. skill 문서의 예시도 도구 버전과 함께 낡는다. → skill 의 코드 블록 옵션을 `--help` 와 맞춰 보는 검사가 `just upgrade-check` 에 들어감.
+- 2026-12-16 `job-lifecycle/1`: 기존 기록의 유형 분류에서 `dev` 낱말이 `/dev/null` 에 맞아 서버로 잘못 센 것이 1건 (집계 전에 빼고 다시 셈). subagent 기록 6건은 모두 시작 직후 실패라 시간 근거가 없었다. → 만들지 않음: 한 번 쓰는 집계이고 결과에는 고친 뒤의 값만 적었다.
