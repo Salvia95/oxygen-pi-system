@@ -9,6 +9,7 @@ pi 가 띄운 셸 · subagent · 그 자식들이 pi 보다 오래 남거나(누
 - D3: 단계 9 의 과금 측정은 승인하지 않았다 (API 크레딧 없음). 단계 9 가 승인 · 측정될 때까지 `background` 는 (b) 처럼 동작한다: 무출력 알림만, 총 시간 한도 없음 (§5).
 - D12 (단계 4 구현 중 추가, 사용자 2026-12-16 "분리하지 않음"): 자식 pi 를 분리하지 않는다. 자식은 OS 가 부모와 같이 끝내고, 자식의 bash 작업은 다음 세션 회수(§3.2)가 끝낸다. 분리 + 자기 종료 안은 콘솔 창 · 감시 실패 시 남는 자식 pi · Ctrl+C 그룹 위험으로 고르지 않았다 (§3.3).
 - D13 (단계 5 구현 중 추가, 사용자 2026-12-16 "bash 실행부 교체"): 시간 초과 · 중단 뒤 남는 MSYS 손자(Q2)는 `bash` 도구를 pi 의 공식 덮어쓰기 경로로 다시 등록해 실행 층에서만 막는다 (`agent/extensions/oxy-bash-override.ts` · `_lib/fgbash.ts`). 정상 종료 뒤 남은 자식은 끝내지 않는다 (D8 과 같은 이유). 명령 앞에 붙이기(`event.input` 변경) · `BASH_ENV` · 명령줄 조회 · 그대로 두기 안은 고르지 않았다. 사용자가 친 `!` 명령(`user_bash`)은 범위 밖.
+- D7 값 조정 (단계 10 구현 중 발견, 사용자 2026-12-17 "50초로 변경 승인"): dbhub 는 `query_timeout` + 5초를 클라이언트 기한으로 쓴다 (dbhub 1.x `dist`). 55초면 그 기한이 pi MCP `timeout` 60초와 같아져 §2 원칙 3 (안쪽 < 바깥쪽) 이 깨지므로 `query_timeout = 50` 으로 둔다. MCP `timeout = 60` 은 그대로.
 - D10: Q7 실측 전까지는 (b) (다음 세션의 회수 §3.2 만)와 같다. Q7 결과가 나오면 (a) · (b) 를 사용자에게 묻고 여기에 더한다.
 - §9 범위 밖 (Windows Job Object 를 쓰지 않음) 을 확인했다.
 - 승인하지 않은 승인 지점 (그때 따로 묻는다): 단계 5 · 9 의 실제 모델 확인 (과금 LLM), 단계 7 · 8 · 마무리 실측의 사용자 화면 캡처, 설치본 반영.
@@ -95,7 +96,7 @@ pi 가 띄운 셸 · subagent · 그 자식들이 pi 보다 오래 남거나(누
 | background 서비스 (개발 서버 · watch) | 프로세스는 죽었는데 기록은 실행 중 | 시간 제한 없음. 수명은 세션 (끝날 때 멈춤, 비정상 종료 뒤 §3.2 회수) | 세션 |
 | subagent | 심장 박동 끊김 · 진행 없음 (새 턴 · 도구 호출 · 토큰 없음) | 심장 박동 30초 끊김 → 멈춤으로 봄. 진행 없이 15분 → 알림. 총 60분 → 끝냄. vLLM 대기(`waitForVllm`, `subagent.ts:69`) · 연결 슬롯 대기 · `oxy-rate` 한도 대기는 진행 없음에 세지 않는다 | 부모 턴(`wait`) 또는 세션 |
 | LLM 요청 | 첫 토큰 없음 · 스트림 끊김 | pi 의 `httpIdleTimeoutMs` 하나(기본 300초, 헤더 · 본문 같은 값, F16)를 쓴다. 따로 나누는 것은 D6 | pi 재시도 (`maxRetries` · `maxRetryDelayMs`) |
-| MCP (dbhub 조회) | 응답 없음 | DB 쪽 `query_timeout` 을 MCP `timeout` 보다 짧게 (초안 55초 / 60초), 연결 설정이 쓴다. 바깥에서 프로세스를 끝내지 않는다 (D7) | pi MCP `timeout` |
+| MCP (dbhub 조회) | 응답 없음 | DB 쪽 `query_timeout` 을 MCP `timeout` 보다 짧게 (50초 / 60초 — dbhub 클라이언트 기한 55초 < 60초), 연결 설정이 쓴다. 바깥에서 프로세스를 끝내지 않는다 (D7) | pi MCP `timeout` |
 | 옆 pane · 모니터 pane | 주인이 없어짐 | 시간이 아니라 주인(작업 · pi)의 수명을 따른다. 모니터는 §3.1 판정으로 pi 를 본다 | 세션 |
 
 - 유한 작업과 서비스를 가리는 방법: `background` 에 선택 인자(예: `service: true`, `timeout`)를 두고 기본은 유한 작업 (D3). 도구 설명이 바뀌므로 모델이 읽는 글이다: `skill-evaluator` 의 실제 모델 측정이 필요하고, 과금 LLM 이라 사용자 승인이 필요하다 (`.claude/rules/project-constraints.md`). 따로 단계로 둔다 (단계 9).
@@ -139,7 +140,7 @@ pi 가 띄운 셸 · subagent · 그 자식들이 pi 보다 오래 남거나(누
 | Q1 | extension 이 기본 `bash` 의 인자를 바꿔 기본 제한을 넣을 수 있는가 | 확인함 (읽기): `tool_call` 의 `event.input` 은 바꿀 수 있고 다시 검사하지 않는다 ("Mutate it in place to patch tool arguments before execution", `vendor/pi/…/dist/core/extensions/types.d.ts:998-1001`). `oxy-bash-guard.ts:246` 가 이미 `tool_call` 로 bash 를 검사한다. 도구를 감싸거나 바꿀 필요 없음. 실제로 바뀐 값으로 실행되는지는 단계 5 의 E2E 로 확인 |
 | Q2 | 제한이 지나 pi 가 `taskkill /T` 로 끝낼 때 MSYS 손자가 남는가 | 확인함 (단계 5, 2026-12-16): 남는다 (표식 sleep 기본 · 상한 · 낮은 값 모두 1개). D13 으로 막음: `bash` 도구를 pi 의 공식 경로(`docs/extensions.md` "Overriding Built-in Tools", `createBashToolDefinition` · `createLocalBashOperations`)로 다시 등록하고, 실행 층(`operations.exec`)에서만 MSYS pid 를 기록해 시간 초과 · 중단 때 그 그룹을 끝낸다. 모델 · 다른 extension · 대화 기록이 보는 명령은 그대로. 고친 뒤 0개, 중단도 0개 |
 | Q3 | 기존 LLM 시간 · 재시도 설정 | 확인함 (읽기): F16. Tweak 에 LLM 재시도 행은 없고, 재시도 횟수는 연결 편집(`installer/install.mjs:914` `screenRetries`)에서 `request.retries` 로 정한다 |
-| Q4 | MCP 서버를 띄우는 곳과 dbhub · usql 의 조회 제한 | 확인함 (읽기): pi 가 `agent/mcp.json` 으로 dbhub 를 띄운다 (F17). usql 은 bash 로 부르므로 §5 의 foreground · background 규칙을 따른다. dbhub `query_timeout` 이 DB 에서 조회를 실제로 취소하는지 · MCP 제한이 먼저 지나면 조회가 DB 에 남는지는 확인 필요 (DB 종류마다) |
+| Q4 | MCP 서버를 띄우는 곳과 dbhub · usql 의 조회 제한 | 확인함 (단계 10, 코드 읽기, 2026-12-16): pi 가 `agent/mcp.json` 으로 dbhub 를 띄운다 (F17). dbhub `query_timeout` — Postgres: `statement_timeout` + `pg_cancel_backend` 로 DB 에서 취소, MySQL: `max_execution_time` (읽기 SELECT 만), MariaDB: 연결마다 `queryTimeout`, SQL Server · Oracle: 요청 제한만 (DB 취소는 확인 못 함), SQLite: 적용 안 됨. E2E DB 는 SQLite 라 실측 못 함 (Postgres · MySQL 없음). usql 은 bash 로 부르므로 §5 의 foreground · background 규칙을 따른다 |
 | Q5 | 생성 시각 조회 방법 · 비용 · 정밀도 | 확인 필요. `Get-CimInstance Win32_Process` 의 `CreationDate` (정밀, 약 1–2초) 와 `ps -W` 의 `STIME` (초 단위, 하루 넘으면 날짜만). 권장은 `Get-CimInstance` 를 pid 여럿에 한 번. 단계 2 에서 시간 · 오차를 잰다 |
 | Q6 | 본 대화 pi 가 죽으면 자식 pi 가 `stdout` 쓰기 실패(EPIPE)로 끝나는가 | 확인함 (단계 4, 2026-12-16): EPIPE 가 아니라 libuv 의 job(부모가 죽으면 구성원을 끝냄)으로 약 1초 안에 `exit` 이벤트 없이 끝난다. 자식의 MSYS bash 작업은 job 에서 빠져나가 남는다. 분리(`detached`)한 자식은 살아남는다 (node 만으로 따로 확인) |
 | Q7 | Windows Terminal 탭 · psmux pane 을 닫으면 pi 가 `session_shutdown` 없이 끝나는가 (F15) | 확인 필요 (승인 필요: 사용자 화면을 여는 캡처). 그렇다면 D10 |
@@ -160,6 +161,7 @@ pi 가 띄운 셸 · subagent · 그 자식들이 pi 보다 오래 남거나(누
 5. foreground `bash` 기본 제한 (§5 첫 행, D1 이 정해진 뒤) — cli-harness-implementer. 확인: mock 이 `sleep <표식>` foreground 호출을 내고 `OXY_BASH_TIMEOUT` 을 짧게 → 결과에 시간 초과 · background 안내, 표식 sleep 0개 (Q2), 모델이 상한보다 큰 값을 주면 상한으로 줄어듦. 결과 문구는 모델이 읽으므로 실제 모델 확인은 단계 9 와 함께 [승인 필요: 과금 LLM].
 
 단계 B (단계 A 완료 뒤, D4)
+- 나눔 (부모, 2026-12-16): 화면 · 과금 승인 없이 할 수 있는 6a (주기 점검 · 알림 · 총 시간 한도, 알림은 대화에 한 줄) · 7a (로그 상한) 를 먼저 하고, 승인이 필요한 6b (Job Monitor 배지) · 7b (옆 pane · 옆 창) 는 진행판에 따로 둔다. 의심 알림(무출력 · 멈춤 · 진행 없음)은 모델을 깨우지 않고 다음 요청에 실려 간다 (`deliverAs: "nextTurn"`), 시간 한도 중지만 완료 알림처럼 깨운다 (작은 예산).
 6. 주기 점검 · 멈춤 알림 · 총 시간 한도 (§4 §5) — cli-harness-implementer. 확인: 단위 (가짜 시계: 무출력 알림 · 총 시간 끝냄 · 대기 시간 빼기 · 알림은 한 번만) + E2E (짧은 한도로 background 1개 끝냄, 알림 메시지가 모델 요청에 들어감).
 7. 옆 pane 닫기 · 로그 상한 (§4) — cli-harness-implementer. 확인: 단위 (psmux `-L oxytest-<pid>`: 작업이 끝나면 기록한 pane 만 닫힘) · 로그 상한 단위 시험. 실측: 대화형 pi + mock, mintty 80×24 에서 옆 pane 이 작업과 함께 닫힘 [승인 필요: 사용자 화면].
 8. Tweak 실행 제한 행 (§6) — `docs/tui-spec.md` 절 초안 승인 뒤 cli-harness-implementer (`installer/tweak.mjs`), `oxy-tui` 는 바꾸지 않을 것으로 봄. 자동 검증: 단위 + `bash tests/installer-sandbox.sh` (줄 입력 번호를 먼저 고침). 실측: `.claude/skills/oxygen-tui/references/verification.md` 의 캡처 (mintty 80×24 · WT) [승인 필요: 사용자 화면].
@@ -189,7 +191,7 @@ pi 가 띄운 셸 · subagent · 그 자식들이 pi 보다 오래 남거나(누
   권장 (a): 띄울 때 비용이 없고(조회 약 1초), 판정 결과는 같다.
 - D6 LLM 첫 토큰 · 스트림 제한 — (a) pi 의 `httpIdleTimeoutMs` 하나를 쓰고 값은 지금 기본 300초 (`render-config` 가 명시적으로 씀) (b) 첫 토큰 · 스트림 끊김을 extension 이 따로 잼 (c) 손대지 않음.
   권장 (a): pi 1.5.0 에 이미 있고 둘을 나눌 근거(측정)가 없다. vLLM 대기열이 길 때 헤더가 늦게 오는지는 단계 1 · 실측으로 본다.
-- D7 MCP 제한 — (a) `dbhub.toml` 에 `query_timeout = 55`, `mcp.json` dbhub 에 `timeout = 60` 을 고정으로 씀 (연결별 조정은 나중) (b) 연결 편집에서 연결마다 (c) 손대지 않음.
+- D7 MCP 제한 — (a) `dbhub.toml` 에 `query_timeout = 50` (승인 때 55, 2026-12-17 사용자 승인으로 50 — 머리말 참고), `mcp.json` dbhub 에 `timeout = 60` 을 고정으로 씀 (연결별 조정은 나중) (b) 연결 편집에서 연결마다 (c) 손대지 않음.
   권장 (a): 화면 변화 없이 안쪽 < 바깥쪽을 지킨다.
 - D8 작업이 끝났는데 남은 손자 — (a) 보고만 (b) 끝냄.
   권장 (a): 일부러 띄운 서버가 있다 (§2 원칙 2).
