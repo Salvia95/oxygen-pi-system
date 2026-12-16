@@ -501,7 +501,7 @@ test("oxy-jobs 중지 요청: 모니터 sendControl → pi ControlInbox → 결�
     // 정리: 끝난 실행은 최근 20개만, 살아 있는 pi(부모 프로세스)의 폴더와 except 는 남긴다
     const dead = 999999;
     for (let i = 0; i < 25; i++) mkdirSync(join(jobsDir, runDirName(dead, 2000 + i)));
-    const live = join(jobsDir, runDirName(process.ppid, 1));
+    const live = join(jobsDir, runDirName(process.ppid, Date.now()));
     mkdirSync(live);
     mkdirSync(join(jobsDir, "not-a-run"));
     pruneRuns(jobsDir, 20, [runDir]);
@@ -511,6 +511,134 @@ test("oxy-jobs 중지 요청: 모니터 sendControl → pi ControlInbox → 결�
     assert.ok(existsSync(live) && existsSync(runDir) && left.includes("not-a-run"));
     assert.equal(findRun(jobsDir, dead), join(jobsDir, runDirName(dead, 2024)));
   } finally { rmSync(jobsDir, { recursive: true, force: true }); }
+});
+
+test("프로세스 신원: 살아 있어도 기록 시각보다 늦게 만든 프로세스는 다른 프로세스다 (job-lifecycle-spec §3.1)", async () => {
+  const { spawn } = await import("node:child_process");
+  const { pruneRuns, runDirName } = await import("../agent/extensions/oxy-jobs/state.ts");
+  const { mkdtempSync, mkdirSync, existsSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const jobsDir = mkdtempSync(join(tmpdir(), "oxy-ident-"));
+  // 실제로 살아 있는 프로세스: 이 시험이 띄운 자식 (끝낼 때도 그 핸들로만)
+  const child = spawn(process.execPath, ["-e", "setTimeout(()=>{},60000)"], { stdio: "ignore", windowsHide: true });
+  try {
+    const pid = child.pid as number;
+    await new Promise((r) => setTimeout(r, 300));
+    const before = join(jobsDir, runDirName(pid, Date.now() - 3_600_000));   // 한 시간 전에 시작했다고 기록 → 지금 이 pid 는 그 뒤에 만든 프로세스
+    const after = join(jobsDir, runDirName(pid, Date.now()));                 // 기록이 프로세스를 만든 뒤 → 같은 프로세스
+    mkdirSync(before); mkdirSync(after);
+    pruneRuns(jobsDir, 0);
+    assert.equal(existsSync(before), false, "기록보다 늦게 만든 프로세스의 폴더는 끝난 실행으로 지운다");
+    assert.equal(existsSync(after), true, "같은 프로세스의 폴더는 남긴다");
+  } finally { child.kill(); rmSync(jobsDir, { recursive: true, force: true }); }
+});
+
+test("프로세스 신원: 판정 규칙 · 조회 실패는 지우지 않는 쪽 · 심장 박동이 신선하면 조회하지 않는다", async () => {
+  const P = await import("../agent/extensions/_lib/proc.ts");
+  let calls: number[][] = [];
+  const answer = (m: Map<number, number> | null) => P.setCreationTimeQuery((pids: number[]) => { calls.push(pids); return m; });
+  const me = process.pid, t = 1_000_000_000_000;
+  try {
+    answer(new Map([[me, t + 10_000]]));
+    assert.equal(P.processState(me, t), "other");                        // 기록보다 10초 뒤에 만든 프로세스
+    assert.equal(P.processState(me, t + 9_000), "same");                // 허용 오차(2초) 안
+    assert.equal(P.processState(999999, t), "gone");                    // 살아 있지 않음: 조회하지 않는다
+    assert.equal(P.processState(me, null), "unknown");                  // 기록 시각이 없으면 판정하지 못한다
+    P.setCreationTimeQuery(null); answer(new Map([[me, t + 10_000]])); calls = [];
+    assert.equal(P.processState(me, t, Date.now() - 1000), "same");     // 심장 박동이 1초 전: 조회하지 않는다
+    assert.equal(calls.length, 0);
+    assert.equal(P.processState(me, t, Date.now() - 60_000), "other");  // 박동이 멈춤: 조회한다
+    // 조회 실패 · 빈 결과: 판정하지 못함 → 아직 돌고 있는 것으로 본다
+    answer(null);
+    assert.equal(P.processState(me, t), "unknown");
+    assert.equal(P.stillRunning(me, t), true);
+    answer(new Map());
+    assert.equal(P.processState(me, t), "unknown");
+    // 한 번에 묻는다: 살아 있는 pid 만, 한 번의 조회로
+    calls = []; answer(new Map([[me, t + 10_000], [process.ppid, t - 5_000]]));
+    assert.deepEqual(P.processStates([{ pid: me, at: t }, { pid: process.ppid, at: t }, { pid: 999999, at: t }]), ["other", "same", "gone"]);
+    assert.equal(calls.length, 1);
+    assert.deepEqual(P.parseCreationLines("12 1765858000123\r\nnoise\n7 1765858000000\n"), new Map([[12, 1765858000123], [7, 1765858000000]]));
+  } finally { P.setCreationTimeQuery(null); }
+});
+
+test("프로세스 신원: 실패한 조회는 잠시 다시 묻지 않고, fresh 는 저장한 결과를 건너뛰며, forget 은 버린다", async () => {
+  const P = await import("../agent/extensions/_lib/proc.ts");
+  let calls = 0; let result: Map<number, number> | null = null;
+  P.setCreationTimeQuery(() => { calls++; return result; });
+  const me = process.pid, t = 1_000_000_000_000, now = Date.now();
+  try {
+    // 실패: 30초 안에는 다시 묻지 않고(unknown), 지나면 다시 묻는다
+    assert.equal(P.processState(me, t, null, now), "unknown"); assert.equal(calls, 1);
+    assert.equal(P.processState(me, t, null, now + 29_000), "unknown"); assert.equal(calls, 1, "30초 안: 조회하지 않는다");
+    result = new Map([[me, t]]);
+    assert.equal(P.processState(me, t, null, now + 31_000), "same"); assert.equal(calls, 2, "30초 뒤: 다시 묻는다");
+    // 빈 결과도 같다
+    P.setCreationTimeQuery(() => { calls++; return new Map(); }); calls = 0;
+    P.processState(me, t, null, now); P.processState(me, t, null, now + 1000);
+    assert.equal(calls, 1, "빈 결과도 잠시 다시 묻지 않는다");
+
+    // 성공한 조회는 저장된다: fresh 만 새로 묻고 새 값을 따른다
+    P.setCreationTimeQuery(() => { calls++; return new Map([[me, t]]); }); calls = 0;
+    assert.equal(P.processState(me, t, null, now), "same"); assert.equal(calls, 1);
+    P.setCreationTimeQuery(null);   // 저장을 비운다
+    let created = t; P.setCreationTimeQuery(() => { calls++; return new Map([[me, created]]); }); calls = 0;
+    assert.equal(P.processState(me, t, null, now), "same");
+    created = t + 60_000;           // 같은 pid 를 다른 프로세스가 쓰게 됐다
+    assert.equal(P.processState(me, t, null, now + 1000), "same", "저장한 결과");
+    assert.equal(P.processState(me, t, null, now + 1000, true), "other", "fresh: 새로 묻는다"); assert.equal(calls, 2);
+    created = t;
+    assert.equal(P.processState(me, t, null, now + 2000), "other", "fresh 가 새 결과를 저장했다");
+    P.forgetProcess(me);
+    assert.equal(P.processState(me, t, null, now + 2000), "same", "forget 뒤에는 다시 묻는다"); assert.equal(calls, 3);
+  } finally { P.setCreationTimeQuery(null); }
+});
+
+test("프로세스 신원: 실행 폴더 정리 · flow 락 · 요청 속도 기록 · 모니터가 같은 판정을 쓴다", async () => {
+  const P = await import("../agent/extensions/_lib/proc.ts");
+  const { pruneRuns, runDirName, piStillRunning } = await import("../agent/extensions/oxy-jobs/state.ts");
+  const { FileFlowEngine } = await import("../agent/extensions/oxy-flow/store.ts");
+  const { RateStore } = await import("../agent/extensions/oxy-rate/store.ts");
+  const { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const me = process.ppid, now = Date.now(), base = mkdtempSync(join(tmpdir(), "oxy-ident2-"));
+  const lie = (m: Map<number, number> | null) => P.setCreationTimeQuery(() => m);   // 조회 결과를 정한다
+  try {
+    // 정리: 다른 프로세스면 지우고, 조회가 실패하면 지우지 않는다, 박동이 신선한 폴더는 조회 없이 남긴다
+    const jobs = join(base, "jobs"); mkdirSync(jobs);
+    const run = join(jobs, runDirName(me, now - 5000)); mkdirSync(run);
+    lie(new Map([[me, now]]));
+    pruneRuns(jobs, 0); assert.equal(existsSync(run), false, "생성 시각이 기록보다 늦다 → 지운다");
+    mkdirSync(run); lie(null);
+    pruneRuns(jobs, 0); assert.equal(existsSync(run), true, "조회 실패 → 지우지 않는다");
+    lie(new Map([[me, now]]));
+    writeFileSync(join(run, "state.json"), JSON.stringify({ version: 1, pid: me, startedAt: now - 5000, updatedAt: Date.now(), closed: false }));
+    pruneRuns(jobs, 0); assert.equal(existsSync(run), true, "박동이 신선하다 → 조회하지 않고 남긴다");
+
+    // flow 락: 다른 프로세스가 만든 pid 의 락은 넘겨받고, 조회가 실패하면 읽기 전용으로 둔다
+    const proj = join(base, "proj"); mkdirSync(join(proj, ".oxy", "flow"), { recursive: true });
+    const lock = join(proj, ".oxy", "flow", "lock");
+    writeFileSync(lock, JSON.stringify({ pid: me, at: now - 5000 })); lie(new Map([[me, now]]));
+    assert.equal(new FileFlowEngine(proj).writable, true);
+    writeFileSync(lock, JSON.stringify({ pid: me, at: now - 5000 })); lie(null);
+    assert.equal(new FileFlowEngine(proj).writable, false);
+    writeFileSync(lock, JSON.stringify({ pid: me, at: now - 5000 })); lie(new Map([[me, now - 6000]]));
+    assert.equal(new FileFlowEngine(proj).writable, false);
+
+    // 요청 속도 기록: 멈춘 지 오래된 파일의 pid 가 다른 프로세스면 지운다
+    const agent = join(base, "agent"), rs = new RateStore(agent, "c", process.pid), file = join(rs.dir, `${me}.json`);
+    const put = () => { mkdirSync(rs.dir, { recursive: true }); writeFileSync(file, JSON.stringify({ pid: me, updatedAt: now - 120_000, events: [], blockedUntil: 0 })); };
+    put(); lie(null); rs.readAll(now); assert.equal(existsSync(file), true, "조회 실패 → 지우지 않는다");
+    lie(new Map([[me, now - 60_000]])); rs.readAll(now); assert.equal(existsSync(file), false, "기록 뒤에 만든 프로세스 → 지운다");
+
+    // 모니터: 실행 폴더 이름의 시작 시각으로 판정한다. 폴더가 없으면 pid 만 본다
+    lie(new Map([[me, now]]));
+    assert.equal(piStillRunning(jobs, me), true, "state.json 의 박동이 신선하다");
+    rmSync(join(run, "state.json"));
+    assert.equal(piStillRunning(jobs, me), false, "실행 폴더 시각보다 늦게 만든 프로세스");
+    assert.equal(piStillRunning(join(base, "none"), me), true);
+    assert.equal(piStillRunning(join(base, "none"), 999999), false);
+  } finally { P.setCreationTimeQuery(null); rmSync(base, { recursive: true, force: true }); }
 });
 
 test("oxy-flow 그림자 저장소: git 아닌 폴더 스냅숏 · Task 까지 되돌리기 · 되돌리기 취소 · 충돌 예상 · 제외 (flow-rollback-spec §4 §5)", async () => {
@@ -683,7 +811,7 @@ test("oxy-flow: 커밋 단위 노드 · 결정 기록 · pi 밖 커밋 · 락 ·
     assert.equal(e.syncCommits(true).length, 0);
     // 다른 살아 있는 프로세스가 쥔 락 → 읽기 전용 / 주인이 죽은 락 → 넘겨받음
     const lock = join(dir, ".oxy", "flow", "lock");
-    writeFileSync(lock, JSON.stringify({ pid: process.ppid, at: 0 }));
+    writeFileSync(lock, JSON.stringify({ pid: process.ppid, at: Date.now() }));
     const other = new FileFlowEngine(dir);
     assert.equal(other.writable, false);
     assert.equal(other.load().nodes.length, 3);
@@ -2283,4 +2411,352 @@ test("oxygen-pi-tui 시스템 작업 줄: flow_plan · flow_note · flow_show �
   const U = await import("../agent/extensions/oxygen-pi-tui/user.ts");
   assert.equal(U.markUser("hello"), "⁠> hello", "인용문이 되지 않게 폭 0 글자를 앞에");
   assert.equal(U.markUser(U.markUser("hi")), "⁠> hi");
+});
+
+test("비정상 종료 뒤 회수: 신원이 같은 프로세스만 끝내고, 판정하지 못하면 끝내지 않고 폴더를 남긴다 (job-lifecycle-spec §3.2)", async () => {
+  const P = await import("../agent/extensions/_lib/proc.ts");
+  const { reclaimRuns } = await import("../agent/extensions/oxy-jobs/reclaim.ts");
+  const { ReclaimLog, readReclaim, runDirName, pruneRuns } = await import("../agent/extensions/oxy-jobs/state.ts");
+  const { msysWinPid } = await import("../agent/extensions/oxy-jobs/manager.ts");
+  const { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, readFileSync } = await import("node:fs");
+  const { spawn } = await import("node:child_process");
+  const { tmpdir } = await import("node:os");
+  const base = mkdtempSync(join(tmpdir(), "oxy-reclaim-")), jobs = join(base, "jobs");
+  const kids: ReturnType<typeof spawn>[] = [];
+  const child = () => { const c = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" }); kids.push(c); return c; };
+  const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  const t0 = Date.now();
+  // 죽은 pi 의 실행 폴더(주인 pid 999999)에 reclaim.json 을 둔다
+  let n = 0;
+  const mkRun = (entries: Array<{ id: string; kind: "bash" | "agent"; pid: number; spawnedAt: number }>) => {
+    const dir = join(jobs, runDirName(999999, t0 - 100_000 + ++n)); mkdirSync(join(dir, "logs"), { recursive: true });
+    writeFileSync(join(dir, "reclaim.json"), JSON.stringify({ version: 1, pid: 999999, startedAt: t0 - 100_000, closed: false, jobs: entries }));
+    return dir;
+  };
+  const killed: number[] = [];
+  const kill = (e: { pid: number }) => { killed.push(e.pid); try { process.kill(e.pid); } catch { /* 이미 없음 */ } };
+  const created = (m: Map<number, number> | null) => P.setCreationTimeQuery(() => m);
+  try {
+    // 같은 프로세스 → 끝내고 회수 기록 · closed, 폴더는 남는다
+    const a = child(), dirA = mkRun([{ id: "job-1", kind: "bash", pid: a.pid!, spawnedAt: t0 }]);
+    created(new Map([[a.pid!, t0 - 500]]));
+    let r = reclaimRuns(jobs, { shell: "bash", kill, lookup: () => null });
+    assert.equal(r.killed, 1); assert.deepEqual(killed, [a.pid]); assert.deepEqual(r.pending, []);
+    const recA = readReclaim(dirA)!;
+    assert.equal(recA.closed, true); assert.equal(recA.reclaimed?.[0].id, "job-1"); assert.equal(recA.jobs[0].ended, true);
+    assert.equal(existsSync(dirA), true);
+    r = reclaimRuns(jobs, { shell: "bash", kill, lookup: () => null });
+    assert.equal(r.killed, 0, "회수를 마친 폴더는 다시 보지 않는다");
+
+    // pid 가 다시 쓰인 다른 프로세스(기록보다 늦게 만들어짐) → 끝내지 않는다. 그 기록은 끝난 것으로 본다
+    killed.length = 0;
+    const b = child(), dirB = mkRun([{ id: "job-1", kind: "bash", pid: b.pid!, spawnedAt: t0 }]);
+    created(new Map([[b.pid!, t0 + 60_000]]));
+    r = reclaimRuns(jobs, { shell: "bash", kill, lookup: () => null });
+    assert.deepEqual(killed, []); assert.equal(alive(b.pid!), true);
+    assert.equal(readReclaim(dirB)!.closed, true);
+
+    // 조회 실패(unknown) → 끝내지 않고 폴더를 pending 으로 남긴다. pruneRuns 가 except 로 받으면 지우지 않는다
+    const c = child(), dirC = mkRun([{ id: "job-1", kind: "bash", pid: c.pid!, spawnedAt: t0 }]);
+    created(null);
+    r = reclaimRuns(jobs, { shell: "bash", kill, lookup: () => null });
+    assert.deepEqual(killed, []); assert.deepEqual(r.pending, [dirC]); assert.equal(alive(c.pid!), true);
+    assert.equal(readReclaim(dirC)!.closed, false);
+    pruneRuns(jobs, 0, [dirC]); assert.equal(existsSync(dirC), true, "회수하지 못한 폴더는 정리하지 않는다");
+    // 다음 세션: 조회가 되면 끝낸다
+    created(new Map([[c.pid!, t0 - 500]]));
+    r = reclaimRuns(jobs, { shell: "bash", kill, lookup: () => null });
+    assert.deepEqual(killed, [c.pid]); assert.deepEqual(r.pending, []); assert.equal(readReclaim(dirC)!.closed, true);
+
+    // 기록한 bash.exe 는 없고 MSYS bash 만 남은 경우: pid 파일의 MSYS pid → Windows pid 로 신원을 본다. 찾지 못하면(조회 실패) 남긴다
+    killed.length = 0;
+    const d = child(), dirD = mkRun([{ id: "job-1", kind: "bash", pid: 999998, spawnedAt: t0 }]);
+    created(new Map([[d.pid!, t0 + 1000]]));
+    r = reclaimRuns(jobs, { shell: "bash", kill, lookup: () => undefined });
+    assert.deepEqual(r.pending, [dirD]); assert.deepEqual(killed, []);
+    const via: string[] = [];
+    r = reclaimRuns(jobs, { shell: "bash", kill: (_e, _dir, v) => { via.push(v); d.kill(); }, lookup: () => ({ winPid: d.pid! }) });
+    assert.deepEqual(via, ["msys"]); assert.equal(readReclaim(dirD)!.closed, true); assert.equal(readReclaim(dirD)!.reclaimed?.[0].id, "job-1");
+
+    // subagent: 자식 pi 와 sub/<작업 id> 의 셸 작업을 같은 폴더 회수로 끝낸다. 주인 pi 가 살아 있는(박동이 신선한) 폴더는 건드리지 않는다
+    killed.length = 0;
+    const e = child(), f = child();
+    const dirE = mkRun([{ id: "job-1", kind: "agent", pid: e.pid!, spawnedAt: t0 }]);
+    mkdirSync(join(dirE, "sub", "job-1", "logs"), { recursive: true });
+    writeFileSync(join(dirE, "sub", "job-1", "reclaim.json"), JSON.stringify({ version: 1, pid: e.pid, startedAt: t0, closed: false, jobs: [{ id: "job-1", kind: "bash", pid: f.pid, spawnedAt: t0 }] }));
+    const g = child(), liveDir = join(jobs, runDirName(g.pid!, t0 - 1000)); mkdirSync(liveDir, { recursive: true });
+    writeFileSync(join(liveDir, "reclaim.json"), JSON.stringify({ version: 1, pid: g.pid, startedAt: t0 - 1000, closed: false, jobs: [{ id: "job-1", kind: "bash", pid: g.pid, spawnedAt: t0 }] }));
+    writeFileSync(join(liveDir, "state.json"), JSON.stringify({ version: 1, pid: g.pid, startedAt: t0 - 1000, updatedAt: Date.now(), closed: false }));
+    created(new Map([[e.pid!, t0 - 500], [f.pid!, t0 - 500], [g.pid!, t0 - 500]]));
+    r = reclaimRuns(jobs, { shell: "bash", kill, lookup: () => null });
+    assert.deepEqual(killed, [e.pid, f.pid]);
+    assert.equal(readReclaim(join(dirE, "sub", "job-1"))!.closed, true);
+    assert.equal(alive(g.pid!), true); assert.equal(readReclaim(liveDir)!.closed, false, "살아 있는 실행은 건드리지 않는다");
+    // except(지금 실행)도 건드리지 않는다
+    const h = child(); const dirH = mkRun([{ id: "job-1", kind: "bash", pid: h.pid!, spawnedAt: t0 }]);
+    created(new Map([[h.pid!, t0 - 500]]));
+    reclaimRuns(jobs, { shell: "bash", kill, lookup: () => null, except: [dirH] }); assert.equal(alive(h.pid!), true);
+  } finally {
+    P.setCreationTimeQuery(null);
+    for (const k of kids) try { k.kill(); } catch { /* 이미 끝남 */ }
+    rmSync(base, { recursive: true, force: true });
+  }
+
+  // 기록 쓰기: 띄우면 신원 기록(pid · spawnedAt)이 남고, 끝나면 ended
+  const dir = mkdtempSync(join(tmpdir(), "oxy-reclaimlog-"));
+  try {
+    const log = new ReclaimLog(join(dir, "run"), 4242, 1000);
+    const before = Date.now();
+    log.start("job-1", "bash", 77);
+    const w = readReclaim(join(dir, "run"))!;
+    assert.deepEqual([w.pid, w.startedAt, w.closed, w.jobs[0].id, w.jobs[0].kind, w.jobs[0].pid, w.jobs[0].spawnedAt >= before], [4242, 1000, false, "job-1", "bash", 77, true]);
+    assert.equal(existsSync(join(dir, "run", "state.json")), false, "state.json 과 따로: 화면이 없어도 쓴다");
+    log.end("job-1"); assert.equal(readReclaim(join(dir, "run"))!.jobs[0].ended, true);
+    log.note("이전 세션이 남긴 작업 1개를 정리했습니다"); assert.match(readFileSync(join(dir, "run", "reclaim.json"), "utf8"), /정리했습니다/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+
+  const ps = "      PID    PPID    PGID     WINPID   TTY         UID    STIME COMMAND\n    20889       1   20889      28124  cons0    197609 10:00:00 /usr/bin/bash\n I   30001   20889   30001       4412  cons0    197609 10:00:01 /usr/bin/sleep\n";
+  assert.equal(msysWinPid(ps, "20889"), 28124); assert.equal(msysWinPid(ps, "30001"), 4412); assert.equal(msysWinPid(ps, "5"), null);
+});
+
+test("비정상 종료 뒤 회수: 주인은 한 번에 묻고, 끝내기 직전에는 저장한 결과가 아니라 새로 묻는다", async () => {
+  const P = await import("../agent/extensions/_lib/proc.ts");
+  const { reclaimRuns } = await import("../agent/extensions/oxy-jobs/reclaim.ts");
+  const { readReclaim, runDirName } = await import("../agent/extensions/oxy-jobs/state.ts");
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+  const { spawn } = await import("node:child_process");
+  const { tmpdir } = await import("node:os");
+  const base = mkdtempSync(join(tmpdir(), "oxy-reclaim2-")), jobs = join(base, "jobs");
+  const kids: ReturnType<typeof spawn>[] = [];
+  const child = () => { const c = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" }); kids.push(c); return c; };
+  const t0 = Date.now();
+  const mkRun = (owner: number, startedAt: number, entries: Array<{ id: string; kind: "bash" | "agent"; pid: number; spawnedAt: number }>) => {
+    const dir = join(jobs, runDirName(owner, startedAt)); mkdirSync(join(dir, "logs"), { recursive: true });
+    writeFileSync(join(dir, "reclaim.json"), JSON.stringify({ version: 1, pid: owner, startedAt, closed: false, jobs: entries }));
+    return dir;
+  };
+  try {
+    // 주인 pid 가 살아 있지만 폴더보다 늦게 만든 프로세스(pid 재사용): 폴더가 셋이어도 조회는 한 번
+    const owners = [child(), child(), child()];
+    const dirs = owners.map((o, i) => mkRun(o.pid!, t0 - 100_000 + i, [{ id: "job-1", kind: "bash", pid: 999990 + i, spawnedAt: t0 - 100_000 }]));
+    let asked: number[][] = [];
+    P.setCreationTimeQuery((pids: number[]) => { asked.push(pids); return new Map(pids.map((p) => [p, t0])); });
+    reclaimRuns(jobs, { shell: "bash", kill: () => { throw new Error("끝내면 안 된다"); }, lookup: () => null });
+    assert.equal(asked.length, 1, "주인 판정은 한 번의 조회");
+    assert.deepEqual([...asked[0]].sort(), owners.map((o) => o.pid!).sort());
+    for (const d of dirs) assert.equal(readReclaim(d)!.closed, true);
+
+    // 끝내기 직전 확인: 앞 항목을 끝내는 사이 뒤 항목의 pid 를 다른 프로세스가 쓰게 됐다 → 저장한 결과("같다")가 아니라 새 조회를 따른다
+    const e = child(), f = child();
+    const dir = mkRun(999999, t0 - 100_000 + 10, [{ id: "job-1", kind: "agent", pid: e.pid!, spawnedAt: t0 }, { id: "job-2", kind: "bash", pid: f.pid!, spawnedAt: t0 }]);
+    let cur = new Map([[e.pid!, t0 - 500], [f.pid!, t0 - 500]]);
+    P.setCreationTimeQuery(() => cur);
+    const killed: number[] = [];
+    reclaimRuns(jobs, { shell: "bash", lookup: () => null, kill: (en) => {
+      killed.push(en.pid);
+      if (en.pid === e.pid) { cur = new Map([[f.pid!, t0 + 60_000]]); e.kill(); }
+    } });
+    assert.deepEqual(killed, [e.pid], "pid 가 다시 쓰인 뒤 항목은 끝내지 않는다");
+    assert.equal(kids[kids.indexOf(f)].exitCode, null);
+    assert.equal(readReclaim(dir)!.jobs[1].ended, true);
+  } finally {
+    P.setCreationTimeQuery(null);
+    for (const k of kids) if (k.exitCode === null) k.kill();
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("회수 기록: 깨끗이 끝난 실행은 닫혀 다음 세션이 주인을 묻지 않고, 쓴 적 없는 기록은 폴더를 만들지 않는다", async () => {
+  const P = await import("../agent/extensions/_lib/proc.ts");
+  const { reclaimRuns } = await import("../agent/extensions/oxy-jobs/reclaim.ts");
+  const { ReclaimLog, readReclaim, runDirName } = await import("../agent/extensions/oxy-jobs/state.ts");
+  const { mkdtempSync, rmSync, existsSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const base = mkdtempSync(join(tmpdir(), "oxy-reclaim-close-")), jobs = join(base, "jobs");
+  try {
+    new ReclaimLog(join(jobs, "never"), 1, 1).close();
+    assert.equal(existsSync(join(jobs, "never")), false, "작업을 띄운 적 없는 세션은 폴더를 만들지 않는다");
+    const dir = join(jobs, runDirName(process.pid, Date.now() - 100_000));
+    const lg = new ReclaimLog(dir, process.pid, Date.now() - 100_000);
+    lg.start("job-1", "bash", 5);
+    assert.equal(readReclaim(dir)!.closed, false);
+    lg.close();
+    const w = readReclaim(dir)!; assert.deepEqual([w.closed, w.jobs.length], [true, 1]);
+    lg.end("job-1"); assert.equal(readReclaim(dir)!.closed, true, "나중에 프로세스가 끝나 기록을 고쳐 써도 닫힌 채");
+    // 닫힌 폴더는 주인(살아 있는 프로세스) 조회도 하지 않는다
+    let asked = 0; P.setCreationTimeQuery(() => { asked++; return new Map(); });
+    const r = reclaimRuns(jobs, { shell: "bash", kill: () => { throw new Error("끝내면 안 된다"); }, lookup: () => null });
+    assert.deepEqual([r.killed, r.pending, asked], [0, [], 0]);
+  } finally { P.setCreationTimeQuery(null); rmSync(base, { recursive: true, force: true }); }
+});
+
+test("oxy-bash-timeout: foreground bash 에 기본 시간 제한을 넣고, 모델이 준 값은 상한까지만 (docs/job-lifecycle-spec.md §5, D1)", async () => {
+  const T = await import("../agent/extensions/oxy-bash-timeout.ts");
+  const keys = ["OXY_BASH_TIMEOUT", "OXY_BASH_TIMEOUT_MAX"];
+  const saved = keys.map((k) => process.env[k]);
+  const load = (env: Record<string, string | undefined>) => {
+    for (const k of keys) { if (env[k] === undefined) delete process.env[k]; else process.env[k] = env[k]; }
+    const h: Record<string, (e: any) => any> = {};
+    T.default({ on: (n: string, f: (e: any) => any) => { h[n] = f; } } as any);
+    return h;
+  };
+  const call = (h: Record<string, (e: any) => any>, toolName: string, input: Record<string, unknown>) => { h.tool_call({ toolName, input }); return input.timeout; };
+  try {
+    const h = load({});
+    assert.equal(call(h, "bash", { command: "ls" }), 120, "값이 없으면 기본 120초");
+    assert.equal(call(h, "bash", { command: "ls", timeout: 30 }), 30, "상한보다 낮은 값은 그대로");
+    assert.equal(call(h, "bash", { command: "ls", timeout: 600 }), 600, "상한과 같으면 그대로");
+    assert.equal(call(h, "bash", { command: "ls", timeout: 5000 }), 600, "상한보다 크면 600초로 줄임");
+    assert.equal(call(h, "bash", { command: "ls", timeout: 0 }), 0, "잘못된 값은 pi 가 거절하게 둔다");
+    assert.equal(call(h, "read", { path: "a" }), undefined, "다른 도구는 건드리지 않는다");
+    assert.equal(call(h, "powershell", { command: "dir" }), undefined, "foreground bash 만: powershell 은 건드리지 않는다");
+    const o = load({ OXY_BASH_TIMEOUT: "3", OXY_BASH_TIMEOUT_MAX: "10" });
+    assert.equal(call(o, "bash", { command: "ls" }), 3, "환경변수가 기본값을 바꾼다");
+    assert.equal(call(o, "bash", { command: "ls", timeout: 99 }), 10, "환경변수가 상한을 바꾼다");
+    assert.equal(call(load({ OXY_BASH_TIMEOUT: "900" }), "bash", { command: "ls" }), 600, "기본값이 상한보다 크면 상한");
+    assert.equal(call(load({ OXY_BASH_TIMEOUT: "abc", OXY_BASH_TIMEOUT_MAX: "-1" }), "bash", { command: "ls" }), 120, "잘못된 환경변수는 기본값");
+
+    // 시간이 지나 끝났을 때만 결과에 background 안내를 덧붙인다
+    const text = (c: unknown) => (c as any[]).map((x) => x.text).join("\n");
+    const timedOut = { toolName: "bash", isError: true, input: {}, content: [{ type: "text", text: "partial\n\nCommand timed out after 3 seconds" }] };
+    const r = await h.tool_result(timedOut);
+    assert.match(text(r.content), /Command timed out after 3 seconds/);
+    assert.match(text(r.content), /background tool/);
+    assert.ok(text(r.content).split("\n").pop()!.length < 200, "안내는 짧은 한 문장");
+    assert.equal(await h.tool_result({ toolName: "bash", isError: true, input: {}, content: [{ type: "text", text: "exit 1" }] }), undefined);
+    assert.equal(await h.tool_result({ toolName: "powershell", isError: true, input: {}, content: [{ type: "text", text: "Command timed out after 3 seconds" }] }), undefined, "powershell 결과에는 안내를 붙이지 않는다");
+    assert.equal(await h.tool_result({ toolName: "bash", isError: false, input: {}, content: [{ type: "text", text: "Command timed out after 3 seconds" }] }), undefined, "출력에 그 글이 있어도 오류가 아니면");
+  } finally {
+    keys.forEach((k, i) => { if (saved[i] === undefined) delete process.env[k]; else process.env[k] = saved[i]; });
+  }
+});
+
+test("oxy-bash-override: 실행 층에서만 MSYS pid 를 적고, 시간 초과 · 중단이면 그 그룹을 끝낸다 (docs/job-lifecycle-spec.md Q2)", async () => {
+  const { mkdtempSync, existsSync, readdirSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { groupKillOps } = await import("../agent/extensions/_lib/fgbash.ts");
+  const dir = mkdtempSync(join(tmpdir(), "oxy-fgbash-"));
+  try {
+    const run = async (inner: (cmd: string) => Promise<{ exitCode: number | null }>, o: { msys?: boolean } = {}) => {
+      const seen: string[] = []; const killed: string[] = [];
+      const ops = groupKillOps({ exec: async (cmd: string) => { seen.push(cmd); writeFileSync(/> '([^']+)';/.exec(cmd)![1], "4242"); return inner(cmd); } } as any,
+        { dir, shell: () => "SH", kill: (sh: string, file: string) => killed.push(`${sh}|${existsSync(file)}`), msys: o.msys ?? true });
+      let err: unknown = null; let res: any = null;
+      try { res = await ops.exec("echo 'a'\nls", "/", { onData() {} }); } catch (e) { err = e; }
+      return { seen, killed, err, res };
+    };
+    // 정상 종료: 명령 앞에 같은 줄 접두만 붙고(줄 번호 그대로), 끝내지 않고, pid 파일은 지운다
+    let r = await run(async () => ({ exitCode: 0 }));
+    assert.equal(r.res.exitCode, 0); assert.deepEqual(r.killed, []);
+    assert.match(r.seen[0], /^printf %s "\$\$" > '[^'\n]+\.pid'; echo 'a'\nls$/);
+    assert.deepEqual(readdirSync(dir), [], "pid 파일을 지운다");
+    // 시간 초과 · 중단: 같은 오류를 그대로 던지고, pid 파일이 아직 있을 때 그룹을 끝낸다
+    for (const msg of ["timeout:3", "aborted"]) {
+      r = await run(async () => { throw new Error(msg); });
+      assert.equal((r.err as Error).message, msg); assert.deepEqual(r.killed, ["SH|true"], msg);
+      assert.deepEqual(readdirSync(dir), []);
+    }
+    // 다른 오류 (셸을 띄우지 못함 등)는 끝내지 않는다
+    r = await run(async () => { throw new Error("spawn ENOENT"); });
+    assert.deepEqual(r.killed, []);
+    // MSYS 가 아니면 (비 Windows) 명령 그대로
+    r = await run(async () => { throw new Error("timeout:3"); }, { msys: false });
+    assert.equal(r.seen[0], "echo 'a'\nls"); assert.deepEqual(r.killed, []);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("oxy-bash-override: 동시에 도는 두 호출은 pid 파일이 다르고, 시간 초과는 그 호출의 그룹만 끝낸다", async () => {
+  const { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { groupKillOps } = await import("../agent/extensions/_lib/fgbash.ts");
+  const dir = mkdtempSync(join(tmpdir(), "oxy-fgbash-par-"));
+  try {
+    const killedPids: string[] = [];
+    // 호출마다 따로 만든 ops (oxy-bash-override 가 호출마다 만드는 방식)
+    const mk = (msysPid: string, inner: () => Promise<{ exitCode: number | null }>) => groupKillOps(
+      { exec: async (cmd: string) => { writeFileSync(/> '([^']+)';/.exec(cmd)![1], msysPid); return inner(); } } as any,
+      { dir, shell: () => "SH", kill: (_sh: string, file: string) => killedPids.push(readFileSync(file, "utf8")), msys: true });
+    let releaseA!: () => void;
+    const aGate = new Promise<void>((ok) => { releaseA = ok; });
+    const a = mk("1111", async () => { await aGate; throw new Error("timeout:3"); });
+    const b = mk("2222", async () => { await aGate; return { exitCode: 0 }; });
+    const pa = a.exec("sleep 9", "/", { onData() {} }).catch((e: Error) => e.message);
+    const pb = b.exec("sleep 9", "/", { onData() {} });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(readdirSync(dir).filter((f) => f.endsWith(".pid")).length, 2, "호출마다 다른 pid 파일");
+    releaseA();
+    assert.equal(await pa, "timeout:3");
+    assert.deepEqual(killedPids, ["1111"], "시간 초과한 호출의 pid 만 끝낸다 (다른 호출의 것이 아님)");
+    assert.equal((await pb).exitCode, 0);
+    assert.deepEqual(readdirSync(dir), []);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("oxy-bash-override: pid 폴더를 만들 수 없으면 접두 없이 그대로 실행하고, 오래된 pid 파일은 한 번만 치운다", async () => {
+  const { mkdtempSync, writeFileSync, existsSync, rmSync, utimesSync, mkdirSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { groupKillOps } = await import("../agent/extensions/_lib/fgbash.ts");
+  const base = mkdtempSync(join(tmpdir(), "oxy-fgbash-mk-"));
+  try {
+    // 폴더가 있어야 할 자리에 파일이 있다: mkdir 이 실패한다
+    const blocker = join(base, "blocker"); writeFileSync(blocker, "x");
+    const seen: string[] = []; let killed = 0;
+    const inner = { exec: async (cmd: string) => { seen.push(cmd); return { exitCode: 0 }; } } as any;
+    const bad = groupKillOps(inner, { dir: join(blocker, "pids"), shell: () => "SH", kill: () => { killed++; }, msys: true });
+    assert.equal((await bad.exec("echo hi", "/", { onData() {} })).exitCode, 0);
+    assert.deepEqual(seen, ["echo hi"], "접두 없이 명령 그대로");
+    assert.equal(killed, 0);
+
+    // 오래된 .pid 파일(하루 넘음)만 지우고, 새 파일 · 다른 이름은 둔다. 같은 폴더는 프로세스당 한 번
+    const dir = join(base, "pids"); mkdirSync(dir);
+    const old = join(dir, "1-old.pid"), fresh = join(dir, "2-fresh.pid"), other = join(dir, "keep.txt");
+    for (const f of [old, fresh, other]) writeFileSync(f, "1");
+    const past = new Date(Date.now() - 2 * 86_400_000); utimesSync(old, past, past); utimesSync(other, past, past);
+    const ops = groupKillOps(inner, { dir, shell: () => "SH", kill: () => {}, msys: true });
+    await ops.exec("true", "/", { onData() {} });
+    assert.deepEqual([existsSync(old), existsSync(fresh), existsSync(other)], [false, true, true]);
+    writeFileSync(old, "1"); utimesSync(old, past, past);
+    await ops.exec("true", "/", { onData() {} });
+    assert.equal(existsSync(old), true, "두 번째 호출은 다시 치우지 않는다");
+  } finally { rmSync(base, { recursive: true, force: true }); }
+});
+
+test("oxy-bash-override: 셸 경로는 pi 가 내장 bash 를 만들 때와 같이 정리한다 (/c/... → C:\\..., ~ → 홈)", async () => {
+  const { normalizeShellPath: n } = await import("../agent/extensions/oxy-bash-override.ts");
+  const { homedir } = await import("node:os");
+  assert.equal(n(undefined, "win32"), undefined);
+  assert.equal(n("/c/Program Files/Git/bin/bash.exe", "win32"), "C:\\Program Files\\Git\\bin\\bash.exe");
+  assert.equal(n("/mnt/d/tools/bash.exe", "win32"), "D:\\tools\\bash.exe");
+  assert.equal(n("/c", "win32"), "C:\\");
+  assert.equal(n("C:/Program Files/Git/bin/bash.exe", "win32"), "C:/Program Files/Git/bin/bash.exe", "이미 Windows 경로면 그대로");
+  assert.equal(n("//server/share/bash.exe", "win32"), "//server/share/bash.exe");
+  assert.equal(n("~/bin/bash.exe", "linux"), join(homedir(), "bin/bash.exe"));
+  assert.equal(n("/c/x/bash", "linux"), "/c/x/bash", "Windows 가 아니면 드라이브 경로로 바꾸지 않는다");
+});
+
+test("oxy-bash-override: pi 의 bash 도구와 설명 · 프롬프트 · 스키마가 같고, 다른 extension 은 원래 명령을 본다", async () => {
+  const { pathToFileURL } = await import("node:url");
+  const pi: any = await import(pathToFileURL(join(import.meta.dirname, "..", "vendor", "pi", "node_modules", "@earendil-works", "pi-coding-agent", "dist", "index.js")).href);
+  const O = await import("../agent/extensions/oxy-bash-override.ts");
+  const registered: any[] = [];
+  O.registerBashOverride({ registerTool: (t: any) => registered.push(t), getSettings: () => ({}) } as any, pi);
+  assert.equal(registered.length, 1);
+  const mine = registered[0]; const builtin = pi.createBashToolDefinition(process.cwd());
+  for (const k of ["name", "label", "description", "promptSnippet"]) assert.equal(mine[k], builtin[k], k);
+  assert.deepEqual(mine.promptGuidelines, builtin.promptGuidelines);
+  assert.deepEqual(JSON.parse(JSON.stringify(mine.parameters)), JSON.parse(JSON.stringify(builtin.parameters)));
+  assert.deepEqual(JSON.parse(JSON.stringify(mine.outputSchema)), JSON.parse(JSON.stringify(builtin.outputSchema)));
+  assert.equal(typeof mine.execute, "function");
+
+  // 다른 extension 이 보는 event.input: 시간 제한만 들어가고 command 는 원문 그대로
+  const handlers: Record<string, ((e: any, c?: any) => any)[]> = {};
+  const fake: any = { on: (n: string, f: any) => { (handlers[n] ??= []).push(f); } };
+  for (const f of ["oxy-bash-guard", "oxy-bash-timeout", "oxy-loop-guard", "oxy-tool-hints"]) (await import(`../agent/extensions/${f}.ts`)).default(fake);
+  const command = "cat pom.xml";
+  const input: Record<string, unknown> = { command };
+  for (const h of handlers.tool_call) await h({ toolName: "bash", input }, { cwd: process.cwd(), hasUI: false });
+  assert.equal(input.command, command); assert.equal(input.timeout, 120);
+  let hint = "";
+  for (const h of handlers.tool_result) { const r = await h({ toolName: "bash", isError: false, input, content: [{ type: "text", text: "x" }] }); if (r) hint += JSON.stringify(r); }
+  assert.match(hint, /read tool/, "oxy-tool-hints 가 원문 명령으로 판단");
 });

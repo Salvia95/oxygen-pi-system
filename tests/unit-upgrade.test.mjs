@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { readLock } from "../installer/components.mjs";
 import { mapProblems, plan, readMap } from "./upgrade-check/map.mjs";
-import { collectApi, collectEvents, collectImports, collectRegisteredTools, collectToolRefs, declared, enginesLines, promptProblems, toolNameLines } from "./upgrade-check/pi-contract.mjs";
+import { bashOverrideLines, collectApi, collectEvents, collectImports, collectRegisteredTools, collectToolRefs, declared, enginesLines, promptProblems, toolNameLines } from "./upgrade-check/pi-contract.mjs";
 import { collectUsage, parseLine } from "./upgrade-check/tool-usage.mjs";
 import { changedSince, commandOf, fingerprints, gateProblem, lockId, resultLine } from "./upgrade-check/run.mjs";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -225,4 +225,13 @@ test("upgrade-check: 검사마다 결과 줄을 고른다 (통과: 마지막 줄
   assert.equal(resultLine("  PASS a\n  FAIL glab: 옵션 없음\n도구 확인 실패 (1)\n", commandOf("tools", ["glab"]).line, false), "FAIL glab: 옵션 없음");
   assert.equal(resultLine("\x1b[36m[oxy]\x1b[0m E2E 통과\r\n", commandOf("e2e", []).line, true), "E2E 통과");
   assert.match(commandOf("tools", ["jq", "fd"]).cmd, /tools\.sh jq fd$/);
+});
+
+test("pi 계약: bash 도구 다시 등록에 기대는 값(createBashToolDefinition · createLocalBashOperations)이 없거나 모양이 바뀌면 FAIL", () => {
+  const def = { name: "bash", description: "d", promptSnippet: "s", parameters: {}, execute() {} };
+  const good = { createBashToolDefinition: () => def, createLocalBashOperations: () => ({ exec() {} }) };
+  assert.match(bashOverrideLines(good, ".")[0], /^PASS /);
+  assert.match(bashOverrideLines({}, ".")[0], /^FAIL .*createBashToolDefinition, createLocalBashOperations/);
+  assert.match(bashOverrideLines({ ...good, createBashToolDefinition: () => ({ ...def, name: "x", execute: undefined }) }, ".")[0], /^FAIL .*name=bash, 정의의 execute/);
+  assert.match(bashOverrideLines({ ...good, createLocalBashOperations: () => ({}) }, ".")[0], /^FAIL .*operations\.exec/);
 });

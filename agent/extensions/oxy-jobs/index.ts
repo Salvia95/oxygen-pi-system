@@ -23,6 +23,7 @@ import { pinArgs, resolveMuxTarget } from "../_lib/psmux.ts";
 import { inspect } from "../oxy-bash-guard.ts";
 import { clip } from "../oxy-context-budget.ts";
 import { type Job, JobManager, bashJobScript, bashKiller, fmtDuration, isStopped } from "./manager.ts";
+import { reclaimRuns } from "./reclaim.ts";
 import { type ControlResult, ControlInbox, StateWriter, pruneRuns, subRunFromEnv } from "./state.ts";
 import { type AgentDef, type LevelTarget, loadAgents, runSubagent } from "./subagent.ts";
 import { harnessRoot, INHERIT_ENV, sharedLlm } from "../oxy-llm.ts";
@@ -147,6 +148,11 @@ export default async function (pi: ExtensionAPI) {
     }, (r) => { lastControl = r; writer?.changed(); });
   };
 
+  // pi 가 스스로 죽는 경우(예외 · stdout 파이프 EPIPE 등)에도 session_shutdown 이 불리지 않는다: 이 실행의 작업을 exit 때 멈춘다 (background bash 의 MSYS 트리가 남지 않게).
+  // 본 대화 pi 가 강제 종료되면 이 코드도 돌지 못한다: 그때는 다음 세션의 회수(reclaim.ts)가 맡는다
+  const stopJobsOnExit = () => { mgr.stopAll(); writer?.close(); };
+  process.once("exit", stopJobsOnExit);
+
   // ---------------------------------------------------------------- 완료 알림
   const summary = (j: Job, max = 4000) => {
     const dur = fmtDuration((j.endedAt ?? Date.now()) - (j.startedAt ?? j.createdAt));
@@ -181,6 +187,7 @@ export default async function (pi: ExtensionAPI) {
       const pidFile = job.logFile.replace(/\.log$/, ".pid");
       const proc = spawn(sh, ["-c", bashJobScript(command, pidFile)], { cwd, env: process.env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
       job.proc = proc;
+      mgr.track(job, proc);
       job.kill = bashKiller(sh, proc, pidFile);
       proc.stdout.on("data", (d) => w.chunk(d.toString()));
       proc.stderr.on("data", (d) => w.chunk(d.toString()));
@@ -388,7 +395,15 @@ export default async function (pi: ExtensionAPI) {
     if (!subRun) SHARED.current = self;
     // 넘겨받은 작업 가운데 세션이 바뀌는 사이에 끝나 아직 알리지 못한 것을 알린다
     if (adopted) for (const j of mgr.list()) if (j.notify && j.endedAt && !j.reported) reportHere(j);
-    if (!subRun) { try { pruneRuns(mgr.jobsDir, 20, [mgr.runDir]); mgr.pruneLogs(); } catch { /* 정리 실패는 무시 */ } }
+    // 비정상 종료한 pi 가 남긴 프로세스를 먼저 끝내고, 회수를 마친 폴더만 정리한다 (docs/job-lifecycle-spec.md §3.2)
+    if (!subRun) {
+      try {
+        const r = reclaimRuns(mgr.jobsDir, { shell: shellPath(agentDir), except: [mgr.runDir] });
+        if (r.killed) mgr.reclaim.note(`이전 세션이 남긴 작업 ${r.killed}개를 정리했습니다`);
+        pruneRuns(mgr.jobsDir, 20, [mgr.runDir, ...r.pending]);
+        mgr.pruneLogs();
+      } catch { /* 회수 · 정리 실패는 무시: 지우지 않고 다음 세션이 다시 본다 */ }
+    }
     startMonitorState(ctx);
     render();
   });
@@ -400,8 +415,9 @@ export default async function (pi: ExtensionAPI) {
       SHARED.handoff = mgr;
       for (const off of offs) off();
       uiCtx = null;
-    } else mgr.stopAll();
+    } else { mgr.stopAll(); mgr.reclaim.close(); }
     if (timer) clearInterval(timer);
+    process.off("exit", stopJobsOnExit);
     inbox?.close(); inbox = null;
     writer?.close(); writer = null;
   });

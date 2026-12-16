@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, statSync, watch, write
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { harnessHome } from "../_lib/common.ts";
-import { type JobsState, findRun, readState, readSubStates, sendControl, subRunDir } from "../oxy-jobs/state.ts";
+import { type JobsState, findRun, piStillRunning, readState, readSubStates, sendControl, subRunDir } from "../oxy-jobs/state.ts";
 import { flowKeep, projectRoot, readCompleted } from "../oxy-flow/store.ts";
 import type { LiveState } from "./live.ts";
 import { type FlowHistory, type FlowLike, type FlowRequest, type FlowUiState, type JobsUiState, type StopTarget, flowModel, jobOrder, jobsModel, jobsUiInit } from "./model.ts";
@@ -23,10 +23,10 @@ const opt = (name: string) => { const i = args.indexOf(name); return i >= 0 ? ar
 const piPid = Number(opt("--pi-pid"));
 const cwd = opt("--cwd") ?? process.cwd();
 
-/** pi 가 살아 있는지 (pid 를 모르면 살아 있는 것으로 본다) */
-export function pidAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return true;
-  try { process.kill(pid, 0); return true; } catch (e: any) { return e?.code === "EPERM"; }
+/** pi 가 살아 있는지 (pid 를 모르면 살아 있는 것으로 본다). pid 가 다시 쓰였으면 끝난 것이다 (_lib/proc.ts) */
+function piAlive(): boolean {
+  if (!Number.isInteger(piPid) || piPid <= 0) return true;
+  return piStillRunning(join(agentDir, "jobs"), piPid);
 }
 
 // pane 은 psmux 서버의 환경을 물려받으므로 pi 가 넘긴 인자를 먼저 쓴다
@@ -198,7 +198,7 @@ async function runExe() {
   link.exited.then((code: number | null) => process.exit(quitting ? 0 : code ?? 1));
   push(true);
   // 파일이 바뀌면 바로, 그 밖에는 1초마다 (live.json 이 오래됐는지 · 사용자 위치를 둔 시간이 지났는지). pi 가 끝나면 종료
-  setInterval(() => { if (!pidAlive(piPid)) return quit(0); reload(); push(); }, 1000);
+  setInterval(() => { if (!piAlive()) return quit(0); reload(); push(); }, 1000);
   const watchDir = (dir: string) => { try { watch(dir, () => { reload(); push(); }); } catch { /* 1초 폴링으로 */ } };
   if (kind === "flow" && flowFile && existsSync(join(flowFile, ".."))) watchDir(join(flowFile, ".."));
   if (jobs?.runDir) watchDir(jobs.runDir);
@@ -297,7 +297,7 @@ async function runPiTui() {
     } catch { return ""; }
   };
   setInterval(() => {
-    if (!pidAlive(piPid)) return quit();
+    if (!piAlive()) return quit();
     reloadAll();
     const s = stamp();
     if (s !== lastStamp || kind === "jobs") { lastStamp = s; screen.requestRender(); }

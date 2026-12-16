@@ -3,7 +3,7 @@
 import { type ChildProcess, spawnSync } from "node:child_process";
 import { createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, type WriteStream } from "node:fs";
 import { dirname, join, relative } from "node:path";
-import { type JobsState, type JobSnapshot, STATE_VERSION, clipResult, lastLine, runDirName } from "./state.ts";
+import { type JobsState, type JobSnapshot, ReclaimLog, STATE_VERSION, clipResult, lastLine, runDirName } from "./state.ts";
 
 export type JobKind = "bash" | "agent";
 export type JobState = "queued" | "running" | "done" | "failed" | "stopped";
@@ -80,8 +80,13 @@ export function parseVllmMetrics(text: string): { waiting: number; running: numb
 /** Windows 에서는 자식까지 함께 종료해야 bash 가 띄운 프로세스가 남지 않는다 */
 export function killTree(proc: ChildProcess | undefined) {
   if (!proc?.pid || proc.exitCode !== null) return;
-  if (process.platform === "win32") spawnSync("taskkill", ["/PID", String(proc.pid), "/T", "/F"], { windowsHide: true });
-  else proc.kill("SIGTERM");
+  killPidTree(proc.pid);
+}
+
+/** pid 로 부르는 killTree. 그 pid 가 끝내려는 프로세스가 맞는지는 부르는 쪽이 정한다 (회수는 기록된 신원으로, reclaim.ts) */
+export function killPidTree(pid: number) {
+  if (process.platform === "win32") spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true });
+  else { try { process.kill(pid, "SIGTERM"); } catch { /* 이미 끝남 */ } }
 }
 
 const shQuote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
@@ -112,21 +117,37 @@ export function msysGroupsOf(psOutput: string, winPids: Set<number>): string[] {
   return [...groups];
 }
 
+/** `ps -W` 출력에서 MSYS pid 의 Windows pid (없으면 null) */
+export function msysWinPid(psOutput: string, msysPid: string): number | null {
+  for (const line of psOutput.split(/\r?\n/).slice(1)) {
+    const c = line.trim().split(/\s+/);
+    if (c.length && !/^\d+$/.test(c[0])) c.shift();
+    const [pid, , , winpid] = c;
+    if (pid === msysPid && /^\d+$/.test(winpid ?? "")) return Number(winpid);
+  }
+  return null;
+}
+
 /**
  * 자식 pi(subagent) 같은 Windows 프로세스 트리를 끝낸다. 그 안의 Git Bash 가 띄운 손자 프로세스는 Windows 부모가 끊겨 있어
  * taskkill /T 로는 남는다 (2026-11-12 실측: subagent 를 멈춰도 sleep 이 남음). 그래서 트리 안 MSYS 프로세스의 그룹을 먼저 끝낸다.
  */
 export function killTreeWithMsys(shell: string, proc: ChildProcess | undefined) {
   if (!proc?.pid || proc.exitCode !== null) return;
+  killPidTreeWithMsys(shell, proc.pid);
+}
+
+/** killTreeWithMsys 의 pid 판 (끝내려는 프로세스가 맞는지는 부르는 쪽이 정한다) */
+export function killPidTreeWithMsys(shell: string, pid: number) {
   if (process.platform === "win32") {
     try {
-      const tree = new Set(windowsDescendants(proc.pid));
+      const tree = new Set(windowsDescendants(pid));
       const ps = spawnSync(shell, ["-c", "ps -W"], { encoding: "utf8", windowsHide: true, timeout: 10000 }).stdout ?? "";
       const groups = msysGroupsOf(ps, tree);
       if (groups.length) spawnSync(shell, ["-c", groups.map((g) => `kill -9 -- -${g} 2>/dev/null`).join("; ")], { windowsHide: true, timeout: 10000 });
     } catch { /* 아래 taskkill 로 */ }
   }
-  killTree(proc);
+  killPidTree(pid);
 }
 
 /**
@@ -142,13 +163,18 @@ export function bashJobScript(command: string, pidFile: string): string {
 /** bashJobScript 로 시작한 작업을 끝낸다: MSYS 프로세스 그룹 → 실패하면 그 bash 하나 → 마지막으로 Windows 트리 */
 export function bashKiller(shell: string, proc: ChildProcess, pidFile: string): () => void {
   return () => {
-    let pid = "";
-    try { pid = readFileSync(pidFile, "utf8").trim(); } catch { /* 아직 시작 전 */ }
-    if (/^\d+$/.test(pid) && proc.exitCode === null) {
-      spawnSync(shell, ["-c", `kill -9 -- -${pid} 2>/dev/null || kill -9 ${pid} 2>/dev/null`], { windowsHide: true, timeout: 5000 });
-    }
+    if (proc.exitCode === null) killMsysGroup(shell, pidFile);
     killTree(proc);
   };
+}
+
+/** pidFile 에 적힌 MSYS pid 의 프로세스 그룹을 끝낸다 (그룹 → 실패하면 그 bash 하나). 그 bash 가 아직 살아 있을 때만 부른다: 죽은 뒤에는 MSYS pid 가 다시 쓰일 수 있다. 이미 죽은 뒤에 부를 때는 leaderAlive=false: 그룹만 끝내고 그 pid 하나는 건드리지 않는다 */
+export function killMsysGroup(shell: string, pidFile: string, leaderAlive = true) {
+  let pid = "";
+  try { pid = readFileSync(pidFile, "utf8").trim(); } catch { /* 아직 시작 전 */ }
+  if (/^\d+$/.test(pid)) {
+    spawnSync(shell, ["-c", `kill -9 -- -${pid} 2>/dev/null${leaderAlive ? ` || kill -9 ${pid} 2>/dev/null` : ""}`], { windowsHide: true, timeout: 5000 });
+  }
 }
 
 export function fmtDuration(ms: number) {
@@ -167,11 +193,14 @@ export class JobManager {
   readonly jobsDir: string;
   readonly runDir: string;    // 이 실행(세션)의 폴더. 첫 작업의 로그를 쓸 때 만든다
   readonly startedAt: number;
+  /** 이 pi 가 비정상 종료해도 다음 세션이 남은 프로세스를 회수할 수 있게 띄운 프로세스를 적어 둔다 (reclaim.ts) */
+  readonly reclaim: ReclaimLog;
   /** opts.runDir: subagent 는 본 대화의 실행 폴더 아래 sub/<작업 id> 를 쓴다 (state.ts 의 subRunDir) */
   constructor(jobsDir: string, opts: { maxBash: number; maxAgents: number; runDir?: string }) {
     this.jobsDir = jobsDir;
     this.startedAt = Date.now();
     this.runDir = opts.runDir ?? join(jobsDir, runDirName(process.pid, this.startedAt));
+    this.reclaim = new ReclaimLog(this.runDir, process.pid, this.startedAt);
     this.bashSlots = new Semaphore(opts.maxBash);
     this.agentSlots = new Semaphore(opts.maxAgents);
     mkdirSync(jobsDir, { recursive: true });
@@ -224,6 +253,13 @@ export class JobManager {
       },
       close: () => { if (partial) push(partial); stream.end(); },
     };
+  }
+
+  /** 작업이 띄운 프로세스를 회수 기록에 올리고, 끝나면 내린다 */
+  track(job: Job, proc: ChildProcess) {
+    if (!proc.pid) return;
+    this.reclaim.start(job.id, job.kind, proc.pid);
+    proc.once("exit", () => this.reclaim.end(job.id));
   }
 
   get(id: string) { return this.jobs.get(id); }

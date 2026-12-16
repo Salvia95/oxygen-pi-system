@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, wri
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { writeAtomic } from "../_lib/common.ts";
+import { stillRunning } from "../_lib/proc.ts";
 import { type PlanInput, type PlanItem, addItem, currentItem, findItem, nextStep, renderPlanLines, renderPlanMarkdown, setPlan, updateItem } from "./plan.ts";
 import { type Mark, type RollbackRecord, type ShadowState, allItems, applyRollback, findTask, planRollback, targets, taskMarks, undoRollback } from "./rollback.ts";
 import { ShadowRepo, pruneShadows } from "./shadow.ts";
@@ -166,11 +167,6 @@ export function projectRoot(cwd: string): string {
   return git(cwd, ["rev-parse", "--show-toplevel"]) ?? cwd;
 }
 
-function pidAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try { process.kill(pid, 0); return true; } catch (e: any) { return e?.code === "EPERM"; }
-}
-
 export class FileFlowEngine implements FlowEngine {
   readonly dir: string;
   readonly root: string;
@@ -194,7 +190,7 @@ export class FileFlowEngine implements FlowEngine {
     const lock = join(this.dir, "lock");
     try {
       const cur = JSON.parse(readFileSync(lock, "utf8"));
-      if (cur.pid !== process.pid && pidAlive(cur.pid)) { this.lockOwner = cur.pid; return; }
+      if (cur.pid !== process.pid && stillRunning(cur.pid, cur.at)) { this.lockOwner = cur.pid; return; }
     } catch { /* 락 없음 */ }
     writeAtomic(lock, JSON.stringify({ pid: process.pid, at: Date.now() }));
     this.writable = true;

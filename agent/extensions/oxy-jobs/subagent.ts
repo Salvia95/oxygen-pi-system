@@ -138,6 +138,7 @@ export async function runSubagent(mgr: JobManager, job: Job, agent: AgentDef, ta
       env: { ...process.env, ...opts.childEnv, OXY_SUBAGENT_DEPTH: String(depth) },
     });
     job.proc = proc;
+    mgr.track(job, proc);
     // 멈출 때 자식 pi 의 bash 도구가 띄운 손자 프로세스(MSYS)까지 끝낸다
     if (opts.shell) { const sh = opts.shell; job.kill = () => killTreeWithMsys(sh, proc); }
     job.usage = { turns: 0, input: 0, output: 0, cache: 0, cost: 0, maxInput: 0 };

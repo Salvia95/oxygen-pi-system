@@ -4,14 +4,10 @@
 import { mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { writeAtomic } from "../_lib/common.ts";
+import { stillRunning } from "../_lib/proc.ts";
 import { type RateEvent, WINDOW_MS } from "./limiter.ts";
 
 interface FileState { pid: number; updatedAt: number; events: RateEvent[]; blockedUntil: number }
-
-function pidAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try { process.kill(pid, 0); return true; } catch (e: any) { return e?.code === "EPERM"; }
-}
 
 export class RateStore {
   readonly dir: string;
@@ -61,7 +57,7 @@ export class RateStore {
       if (path === this.file) continue;
       try {
         const s = JSON.parse(readFileSync(path, "utf8")) as FileState;
-        if (now - (s.updatedAt ?? 0) > WINDOW_MS && !pidAlive(s.pid)) { rmSync(path, { force: true }); continue; }
+        if (now - (s.updatedAt ?? 0) > WINDOW_MS && !stillRunning(s.pid, s.updatedAt)) { rmSync(path, { force: true }); continue; }
         for (const e of s.events ?? []) if (e.at > now - WINDOW_MS) events.push(e);
         blockedUntil = Math.max(blockedUntil, Number(s.blockedUntil) || 0);
         processes++;

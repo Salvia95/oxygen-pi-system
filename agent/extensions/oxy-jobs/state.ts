@@ -4,8 +4,9 @@
 //   agent/jobs/run-<pid>-<시작 시각>/control/     모니터 → pi 요청 ({seq, op:"stop", id})
 // pi 에 의존하지 않는다: pi 쪽(writer · inbox)과 모니터 쪽(find · read · send)이 같은 형식을 이 파일에서 가져다 쓴다.
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, watch, type FSWatcher } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { writeAtomic } from "../_lib/common.ts";
+import { processStates, stillRunning } from "../_lib/proc.ts";
 
 export { writeAtomic };
 
@@ -86,11 +87,6 @@ export function readSubStates(runDir: string): Map<string, JobsState> {
 export function parseRunDirName(name: string): { pid: number; startedAt: number } | null {
   const m = name.match(/^run-(\d+)-(\d+)$/);
   return m ? { pid: Number(m[1]), startedAt: Number(m[2]) } : null;
-}
-
-export function pidAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try { process.kill(pid, 0); return true; } catch (e: any) { return e?.code === "EPERM"; }
 }
 
 /** 마지막 출력 한 줄 (빈 줄 제외, 공백 정리) */
@@ -250,6 +246,13 @@ export function readState(runDir: string): JobsState | null {
   } catch { return null; }
 }
 
+/** 모니터용: pi(pid)가 그 실행 폴더의 시각 그대로 아직 돌고 있는가. 폴더가 없거나 판정하지 못하면 pid 가 살아 있는지만 본다 (_lib/proc.ts) */
+export function piStillRunning(jobsDir: string, pid: number): boolean {
+  const dir = findRun(jobsDir, pid);
+  const at = dir ? parseRunDirName(basename(dir))?.startedAt : null;
+  return stillRunning(pid, at, dir ? readState(dir)?.updatedAt : null);
+}
+
 /** 요청을 보낸다. 돌려준 seq 로 state.control 에서 결과를 찾는다 */
 export function sendControl(runDir: string, op: "stop", id: string): string {
   const dir = join(runDir, "control");
@@ -259,24 +262,87 @@ export function sendControl(runDir: string, op: "stop", id: string): string {
   return seq;
 }
 
+// ---------------------------------------------------------------- 회수 기록 (docs/job-lifecycle-spec.md §3.2)
+
+export const RECLAIM_FILE = "reclaim.json";
+
+/** 이 실행이 띄운 프로세스 하나. spawnedAt = 띄운 직후의 시각: 그 pid 의 프로세스가 이미 있었다고 확실한 시각 (신원 판정의 기록 시각) */
+export interface ReclaimEntry { id: string; kind: JobKindS; pid: number; spawnedAt: number; ended?: boolean }
+
+/**
+ * 실행 폴더의 reclaim.json. 비정상 종료한 pi 가 남긴 프로세스를 다음 세션이 찾아 끝내는 데 필요한 것만 적는다.
+ * state.json 과 달리 화면 유무와 관계없이 쓴다 (비대화형 `pi -p` 는 state.json 이 없다). 쓰기 실패는 작업을 막지 않는다.
+ */
+export interface ReclaimFile {
+  version: number;
+  pid: number;                 // 이 실행의 주인 pi
+  startedAt: number;
+  closed: boolean;             // 회수를 마쳤다: 다음 세션은 더 보지 않는다
+  jobs: ReclaimEntry[];
+  reclaimed?: { id: string; at: number }[];   // 회수로 끝낸 작업
+  notice?: string;             // 이 세션 시작 때 이전 세션이 남긴 것을 정리했다는 한 줄
+}
+
+export function readReclaim(dir: string): ReclaimFile | null {
+  try {
+    const f = JSON.parse(readFileSync(join(dir, RECLAIM_FILE), "utf8"));
+    return f && f.version === STATE_VERSION && Array.isArray(f.jobs) ? (f as ReclaimFile) : null;
+  } catch { return null; }
+}
+
+export function writeReclaim(dir: string, f: ReclaimFile): void {
+  try { mkdirSync(dir, { recursive: true }); writeAtomic(join(dir, RECLAIM_FILE), JSON.stringify(f, null, 1)); } catch { /* 부가 기능: 실패해도 작업은 계속 */ }
+}
+
+export class ReclaimLog {
+  readonly dir: string;
+  private file: ReclaimFile;
+  constructor(dir: string, pid: number, startedAt: number) {
+    this.dir = dir;
+    this.file = { version: STATE_VERSION, pid, startedAt, closed: false, jobs: [] };
+  }
+  start(id: string, kind: JobKindS, pid: number): void {
+    this.file.jobs = this.file.jobs.filter((j) => j.id !== id);
+    this.file.jobs.push({ id, kind, pid, spawnedAt: Date.now() });
+    writeReclaim(this.dir, this.file);
+  }
+  end(id: string): void {
+    const j = this.file.jobs.find((x) => x.id === id);
+    if (!j || j.ended) return;
+    j.ended = true;
+    writeReclaim(this.dir, this.file);
+  }
+  note(text: string): void {
+    this.file.notice = text;
+    writeReclaim(this.dir, this.file);
+  }
+  /** 이 실행을 마쳤다: 깨끗이 끝난 세션이 남긴 기록을 다음 세션이 다시 보지 않게 한다. 쓴 적이 없으면(작업을 띄우지 않은 세션) 폴더를 만들지 않는다 */
+  close(): void {
+    if (this.file.closed || !existsSync(join(this.dir, RECLAIM_FILE))) return;
+    this.file.closed = true;
+    writeReclaim(this.dir, this.file);
+  }
+}
+
 // ---------------------------------------------------------------- 정리
 
 /**
  * 실행 폴더 정리: 살아 있는 pi 의 폴더(와 except)는 남기고, 끝난 폴더는 최근 keep 개만 남긴다.
- * 지금 pid 의 이전 실행(세션 교체)도 끝난 것으로 본다.
+ * 지금 pid 의 이전 실행(세션 교체)도 끝난 것으로 본다. pid 가 살아 있어도 폴더 시각보다 늦게 만든 프로세스면 끝난 것이다.
+ * 판정하지 못하면(생성 시각 조회 실패) 살아 있는 것으로 보고 남긴다.
  */
 export function pruneRuns(jobsDir: string, keep = 20, except: string[] = []): void {
   if (!existsSync(jobsDir)) return;
-  const dead: { dir: string; at: number }[] = [];
+  const runs: { dir: string; pid: number; at: number }[] = [];
   for (const n of readdirSync(jobsDir)) {
     const r = parseRunDirName(n);
     if (!r) continue;
     const dir = join(jobsDir, n);
     if (except.includes(dir)) continue;
-    const live = r.pid !== process.pid && pidAlive(r.pid);
-    if (live) continue;
-    dead.push({ dir, at: r.startedAt });
+    runs.push({ dir, pid: r.pid, at: r.startedAt });
   }
+  const states = processStates(runs.map((r) => ({ pid: r.pid === process.pid ? 0 : r.pid, at: r.at, heartbeatAt: readState(r.dir)?.updatedAt })));
+  const dead = runs.filter((_, i) => states[i] === "gone" || states[i] === "other");
   dead.sort((a, b) => b.at - a.at);
   for (const { dir } of dead.slice(keep)) rmSync(dir, { recursive: true, force: true });
 }

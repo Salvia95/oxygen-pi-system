@@ -37,7 +37,8 @@ fi
 REQLOG="$TMP/requests.jsonl"
 # subagent 중지 검사의 손자 프로세스 표식: 실행마다 달라야 다른 E2E · 테스트의 sleep 을 세거나 죽이지 않는다
 SLEEP_MARK="${OXY_E2E_SLEEP_MARK:-41.$$${RANDOM}}"
-MOCK_SLEEP="$SLEEP_MARK" MOCK_CHILD_DELAY_MS=300 "$OXY_NODE" "$(winpath "$OXY_HOME/tests/mock-vllm.mjs")" "$PORT" "$(winpath "$REQLOG")" >/dev/null & MOCK_PID=$!
+TSLEEP_MARK="${OXY_E2E_TSLEEP_MARK:-43.$$${RANDOM}}"
+MOCK_TSLEEP="$TSLEEP_MARK" MOCK_SLEEP="$SLEEP_MARK" MOCK_CHILD_DELAY_MS=300 "$OXY_NODE" "$(winpath "$OXY_HOME/tests/mock-vllm.mjs")" "$PORT" "$(winpath "$REQLOG")" >/dev/null & MOCK_PID=$!
 for _ in $(seq 50); do curl -fs "http://127.0.0.1:$PORT/v1/models" >/dev/null 2>&1 && break; sleep 0.1; done
 
 F=0
@@ -55,6 +56,77 @@ first() { head -n1 "$REQ" | jq -r "$1"; }
 # 대화 메시지(시스템 프롬프트 제외)를 합친 글. 문구 검사는 이것으로 한다 (AGENTS.md 에 같은 문구가 있으면 오탐하므로)
 CONV='[.body.messages[] | select(.role != "system") | .content | tostring] | join(" ")'
 nreq() { wc -l < "$REQ" | tr -d ' '; }
+
+# 비정상 종료 뒤 회수 (docs/job-lifecycle-spec.md §3.2): pi 만 강제 종료하면 표식 sleep 이 남고, 새 세션이 시작될 때 끝난다
+# 표식 · 정리는 시험이 정한다 (tests/rpc-reclaim.mjs). OXY_E2E_ONLY=reclaim 이면 이 구역만 돌린다
+reclaim_section() {
+  local rr
+  rr=$(cd "$TMP/work" && timeout 280 "$OXY_NODE" "$(winpath "$OXY_HOME/tests/rpc-reclaim.mjs")" "$OXY_PI_CLI" "$(winpath "$TMP/work")" 2>"$TMP/rpc-reclaim.err" | tail -1) || true
+  [[ -s "$TMP/rpc-reclaim.err" ]] && cat "$TMP/rpc-reclaim.err"
+  printf '\n\033[1m[rpc-reclaim]\033[0m %s\n' "$rr"
+  chk "회수: pi 만 강제 종료하면 표식 sleep 이 남고, 새 세션이 시작되면 표식 sleep 0개 (대화형)" '[[ "$rr" == *"\"leaked\":true"* && "$rr" == *"\"reclaimed\":true"* ]]'
+  chk "회수: 회수 기록 closed · 끝낸 작업 id, 실행 폴더는 회수 뒤에 남음" '[[ "$rr" == *"\"recorded\":true"* && "$rr" == *"\"recordClosed\":true"* && "$rr" == *"\"folderKept\":true"* ]]'
+  chk "회수: 살아 있는 다른 실행의 표식 sleep 은 그대로" '[[ "$rr" == *"\"otherRunUntouched\":true"* ]]'
+  chk "회수: 비대화형(-p, 상태 파일 없음)도 같은 방법으로 회수" '[[ "$rr" == *"\"pNoState\":true"* && "$rr" == *"\"pRecorded\":true"* && "$rr" == *"\"pLeaked\":true"* && "$rr" == *"\"pReclaimed\":true"* && "$rr" == *"\"pRecordClosed\":true"* ]]'
+  chk "회수: 시험이 만든 프로세스를 모두 정리" '[[ "$rr" == *"\"cleanClean\":true"* ]]'
+}
+if [[ "${OXY_E2E_ONLY:-}" == reclaim ]]; then
+  reclaim_section
+  (( F == 0 )) && log "E2E(회수만) 통과" || die "E2E(회수만) 실패 $F 건"
+  exit 0
+fi
+
+# 본 대화 pi 가 강제 종료된 뒤 subagent 의 표식 sleep (docs/job-lifecycle-spec.md §3.2 · §3.3): 자식 pi 는 OS 가 끝내고 표식 sleep 은 남으며, 새 세션의 회수가 sub/<작업 id> 까지 따라가 끝낸다
+# 표식 · 정리는 시험이 정한다 (tests/rpc-orphan.mjs). OXY_E2E_ONLY=orphan 이면 이 구역만 돌린다
+orphan_section() {
+  local ro
+  ro=$(cd "$TMP/work" && timeout 280 "$OXY_NODE" "$(winpath "$OXY_HOME/tests/rpc-orphan.mjs")" "$OXY_PI_CLI" "$(winpath "$TMP/work")" 2>"$TMP/rpc-orphan.err" | tail -1) || true
+  [[ -s "$TMP/rpc-orphan.err" ]] && cat "$TMP/rpc-orphan.err"
+  printf '\n\033[1m[rpc-orphan]\033[0m %s\n' "$ro"
+  chk "subagent 회수: 대화형 본 대화만 강제 종료 → 자식 pi 는 곧 사라지고 표식 sleep 은 남음" '[[ "$ro" == *"\"rpcParentKilled\":true"* && "$ro" == *"\"rpcChildGone\":true"* && "$ro" == *"\"rpcSleepSurvives\":true"* && "$ro" == *"\"rpcSubRecordOpen\":true"* ]]'
+  chk "subagent 회수: 새 세션이 sub/<작업 id> 까지 회수 → 표식 sleep 0개, 자식 기록 closed (대화형)" '[[ "$ro" == *"\"rpcReclaimed\":true"* && "$ro" == *"\"rpcSubRecordClosed\":true"* ]]'
+  chk "subagent 회수: 비대화형(-p, 상태 파일 없음) 본 대화도 같다" '[[ "$ro" == *"\"pNoStateFile\":true"* && "$ro" == *"\"pParentKilled\":true"* && "$ro" == *"\"pChildGone\":true"* && "$ro" == *"\"pSleepSurvives\":true"* && "$ro" == *"\"pReclaimed\":true"* && "$ro" == *"\"pSubRecordClosed\":true"* ]]'
+  chk "subagent 회수: 시험이 만든 프로세스를 모두 정리" '[[ "$ro" == *"\"cleanClean\":true"* ]]'
+}
+if [[ "${OXY_E2E_ONLY:-}" == orphan ]]; then
+  orphan_section
+  (( F == 0 )) && log "E2E(subagent 회수만) 통과" || die "E2E(subagent 회수만) 실패 $F 건"
+  exit 0
+fi
+
+# foreground bash 기본 시간 제한 (docs/job-lifecycle-spec.md §5 · D1, Q2): 표식 sleep 을 제한보다 오래 돌리는 호출은 제한에서 끝나고,
+# 결과에 시간 초과 · background 안내가 붙고, 표식 sleep 은 남지 않는다. OXY_E2E_ONLY=bashtimeout 이면 이 구역만 돌린다
+# 표식은 이 실행의 것만 센다 (TSLEEP_MARK). 남은 것은 그 표식으로 찾은 pid 만 끝낸다
+tsleeps() { powershell.exe -NoProfile -Command "@(Get-CimInstance Win32_Process -Filter \"Name='sleep.exe'\" | Where-Object { (\$_.CommandLine -split '\s+') -contains '$TSLEEP_MARK' }).Count" | tr -d '\r'; }
+tsleep_clean() { powershell.exe -NoProfile -Command "Get-CimInstance Win32_Process -Filter \"Name='sleep.exe'\" | Where-Object { (\$_.CommandLine -split '\s+') -contains '$TSLEEP_MARK' } | ForEach-Object { Stop-Process -Id \$_.ProcessId -Force }" >/dev/null 2>&1 || true; }
+tool_text() { jq -rs 'last | [.body.messages[] | select(.role=="tool") | .content | tostring] | join(" ")' "$REQ"; }
+bash_timeout_section() {
+  local t0 el_def el_clamp el_low tx_def tx_clamp tx_low left_def left_clamp left_low args_def ra
+  t0=$SECONDS; OXY_BASH_TIMEOUT=3 OXY_BASH_TIMEOUT_MAX=4 run bash-timeout; el_def=$((SECONDS - t0)); tx_def=$(tool_text)
+  args_def=$(jq -rs 'last | [.body.messages[] | select(.role=="assistant") | .tool_calls[]?.function.arguments] | join(" ")' "$REQ")
+  sleep 1; left_def=$(tsleeps); tsleep_clean
+  chk "bash 기본 제한: timeout 없는 호출이 OXY_BASH_TIMEOUT(3초)에서 끝나고 background 안내가 붙음 (${el_def}s)" '[[ "$tx_def" == *"Command timed out after 3 seconds"* && "$tx_def" == *"background tool"* && "$out" == *after-timeout* && $el_def -lt 30 ]]'
+  t0=$SECONDS; OXY_BASH_TIMEOUT=3 OXY_BASH_TIMEOUT_MAX=4 run bash-clamp; el_clamp=$((SECONDS - t0)); tx_clamp=$(tool_text)
+  sleep 1; left_clamp=$(tsleeps); tsleep_clean
+  chk "bash 기본 제한: 모델이 준 9999초는 OXY_BASH_TIMEOUT_MAX(4초)로 줄어 끝남 (${el_clamp}s)" '[[ "$tx_clamp" == *"Command timed out after 4 seconds"* && "$out" == *after-clamp* && $el_clamp -lt 30 ]]'
+  t0=$SECONDS; OXY_BASH_TIMEOUT=3 OXY_BASH_TIMEOUT_MAX=4 run bash-lower; el_low=$((SECONDS - t0)); tx_low=$(tool_text)
+  sleep 1; left_low=$(tsleeps); tsleep_clean
+  chk "bash 기본 제한: 기본값보다 낮게 준 2초는 그대로 (${el_low}s)" '[[ "$tx_low" == *"Command timed out after 2 seconds"* && "$out" == *after-lower* ]]'
+  # Q2 (docs/job-lifecycle-spec.md §7): pi 가 제한에서 taskkill /F /T 로 끝내도 MSYS 손자(표식 sleep)가 남던 것을 oxy-bash-override 가 끝낸다
+  chk "bash 기본 제한: 제한 뒤 표식 sleep 0개 (기본 $left_def · 상한 $left_clamp · 낮은 값 $left_low)" '[[ "$left_def" == 0 && "$left_clamp" == 0 && "$left_low" == 0 ]]'
+  # 사용자가 도중에 중단 (RPC abort): 같은 방법으로 끝난다. 표식 · 정리는 시험이 정한다 (tests/rpc-bash-abort.mjs)
+  ra=$(cd "$TMP/work" && timeout 120 "$OXY_NODE" "$(winpath "$OXY_HOME/tests/rpc-bash-abort.mjs")" "$OXY_PI_CLI" "$(winpath "$TMP/work")" 2>"$TMP/rpc-bash-abort.err" | tail -1) || true
+  [[ -s "$TMP/rpc-bash-abort.err" ]] && cat "$TMP/rpc-bash-abort.err"
+  printf '\n\033[1m[rpc-bash-abort]\033[0m %s\n' "$ra"
+  chk "bash 중단: 실행 중 abort → 표식 sleep 0개, 시험이 만든 프로세스 정리" '[[ "$ra" == *"\"started\":true"* && "$ra" == *"\"goneAfterAbort\":true"* && "$ra" == *"\"cleanClean\":true"* ]]'
+  # 주입한 timeout 은 대화 기록의 호출 인자에 나타나지 않는다 (pi 가 검증한 사본에 넣는다)
+  chk "bash 기본 제한: 넣은 timeout 이 대화 기록의 호출 인자에 보이지 않음" '[[ "$args_def" == *"sleep"* && "$args_def" != *timeout* ]]'
+}
+if [[ "${OXY_E2E_ONLY:-}" == bashtimeout ]]; then
+  bash_timeout_section
+  (( F == 0 )) && log "E2E(bash 시간 제한만) 통과" || die "E2E(bash 시간 제한만) 실패 $F 건"
+  exit 0
+fi
 
 run env
 chk "최종 응답 수신"                         '[[ "$out" == *MOCK-DONE* ]]'
@@ -196,6 +268,10 @@ chk "모니터: subagent 의 셸이 sub/<작업 id>/state.json 에, 그 셸을 �
 chk "실시간 활동: 도구 실행 중 live.json 에 상태 · 도구 요약" '[[ "$rpc" == *"\"liveTool\":true"* ]]'
 chk "실시간 활동: 끝나면 대기 · 최근 이벤트(요청 · 도구 · 작업)" '[[ "$rpc" == *"\"liveIdle\":true"* ]]'
 chk "실시간 활동: 긴 도구 동안에도 live.json 이 5초마다 갱신" '[[ "$rpc" == *"\"liveHeartbeat\":true"* ]]'
+
+reclaim_section
+orphan_section
+bash_timeout_section
 
 # oxy-flow: 별도 git 작업 폴더 (위 시나리오들은 OXY_FLOW=off 로 실행해 서로 영향을 주지 않게 한다)
 FW="$TMP/flowwork"; mkdir -p "$FW"; (cd "$FW" && git init -q)

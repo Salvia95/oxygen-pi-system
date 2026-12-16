@@ -127,6 +127,24 @@ export function toolNameLines(refs, builtins, registered) {
   return missing.map(([name, ws]) => `FAIL 도구 이름 ${name}: ${ws.join(" · ")} 에 있으나 pi 내장 도구에도 extension 도구에도 없습니다`);
 }
 
+/** oxy-bash-override 가 기대는 pi 의 같은 이름 도구 다시 등록 · 실행 층 교체 (createBashToolDefinition · createLocalBashOperations) → "PASS …" | "FAIL …" 줄 */
+export function bashOverrideLines(mod, cwd) {
+  const def = typeof mod?.createBashToolDefinition === "function" ? mod.createBashToolDefinition(cwd) : null;
+  const ops = typeof mod?.createLocalBashOperations === "function" ? mod.createLocalBashOperations() : null;
+  const missing = [];
+  if (!def) missing.push("createBashToolDefinition");
+  else {
+    if (def.name !== "bash") missing.push("정의의 name=bash");
+    for (const k of ["description", "promptSnippet", "parameters"]) if (!def[k]) missing.push(`정의의 ${k}`);
+    if (typeof def.execute !== "function") missing.push("정의의 execute");
+  }
+  if (!ops) missing.push("createLocalBashOperations");
+  else if (typeof ops.exec !== "function") missing.push("operations.exec");
+  return missing.length
+    ? [`FAIL bash 도구 다시 등록(oxy-bash-override): pi 에 없거나 모양이 다름: ${missing.join(", ")}`]
+    : ["PASS bash 도구 다시 등록(oxy-bash-override): createBashToolDefinition · createLocalBashOperations 의 모양이 기대와 같음"];
+}
+
 /** vendor/<이름>/node_modules/<패키지> 의 version · engines.node (받지 않았으면 present: false) */
 function npmPackage(label, pkgDir) {
   const file = join(pkgDir, "package.json");
@@ -224,6 +242,9 @@ export async function checkContract({
       npmPackage("dbhub", join(dbhubModules, "@bytebase", "dbhub")),
     ], semver.satisfies));
   }
+  // 7) oxy-bash-override: pi 내장 bash 도구를 같은 이름으로 다시 등록할 때 기대는 값 (동적 import 라 1) 이 보지 못한다)
+  try { lines.push(...bashOverrideLines(await import(pathToFileURL(coding.file).href), root)); }
+  catch (err) { fail(`bash 도구 다시 등록: pi 를 불러오지 못함 (${String(err?.message ?? err).split("\n")[0]})`); }
   return { lines, failed: lines.filter((l) => l.startsWith("FAIL")).length };
 }
 

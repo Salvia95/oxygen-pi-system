@@ -11,6 +11,15 @@ const logFile = process.argv[3] ?? "mock-requests.jsonl";
 const MODELS = ["qwen3.6-coder-30b", "qwen3.8-27b"];
 
 const bash = (command) => ({ tool: "bash", args: { command } });
+// bg-mark · sub-bg-mark 시나리오의 표식: 가장 최근 user 메시지의 `scenario:<이름> <표식>`
+const markOf = (body, name = "bg-mark") => {
+  for (let i = body.messages.length - 1; i >= 0; i--) {
+    if (body.messages[i].role !== "user") continue;
+    const m = contentText(body.messages[i].content).match(new RegExp(`scenario:${name}\\s+(\\S+)`));
+    if (m) return m[1];
+  }
+  return "900";
+};
 const SCENARIOS = {
   env: [bash("echo hello-from-$(uname -o) && pwd && which fd jq sql glab")],
   "offline-install": [bash("npm install lodash")],
@@ -56,6 +65,11 @@ const SCENARIOS = {
   "bg-guard": [{ tool: "background", args: { action: "start", command: "npm install lodash" } }],
   // 모니터 중지 요청 확인용: 오래 걸리는 작업 (모니터 쪽에서 control/ 로 중지한다)
   "bg-long": [{ tool: "background", args: { action: "start", command: "echo bg-long-started; sleep 60; echo bg-long-never" } }, { text: "Long job started." }],
+  // 비정상 종료 뒤 회수 (docs/job-lifecycle-spec.md §3.2): 요청 글의 표식(scenario:bg-mark <표식>)을 인자로 받는 sleep 을 background 로 띄운다.
+  // 표식은 시험마다 달라서, 시험이 자기 sleep 만 세고 정리한다
+  "bg-mark": [{ tool: "background", args: (body) => ({ action: "start", command: `echo mark-started; sleep ${markOf(body)}` }) }, { text: "Marked job started." }],
+  // 본 대화 강제 종료 뒤 회수 (docs/job-lifecycle-spec.md §3.3): subagent 가 표식 sleep 을 background 로 띄운다 (자식은 bg-mark 시나리오로 응답)
+  "sub-bg-mark": [{ tool: "subagent", args: (body) => ({ agent: "worker", task: `scenario:bg-mark ${markOf(body, "sub-bg-mark")}`, wait: false }) }, { text: "Delegated a marked shell." }],
   // oxy-jobs: subagent (자식 pi 의 첫 메시지 "Task: scenario:env ..." 도 env 시나리오로 응답)
   "sub-sync": [{ tool: "subagent", args: { agent: "scout", task: "scenario:env check the environment" } }],
   "sub-par": [{ tool: "subagent", args: { tasks: [
@@ -112,6 +126,13 @@ const SCENARIOS = {
     { tool: "background", args: { action: "stop", id: "job-1" } },
     { text: "stopped-subagent" },
   ],
+  // bash-mark: 표식 sleep 을 foreground bash 로 오래 돌린다 (tests/rpc-bash-abort.mjs 가 도중에 중단한다)
+  "bash-mark": [{ tool: "bash", args: (body) => ({ command: `echo mark-started; sleep ${markOf(body, "bash-mark")}; echo never-printed` }) }, { text: "after-abort" }],
+  // foreground bash 기본 시간 제한 (docs/job-lifecycle-spec.md §8 단계 5): 표식(MOCK_TSLEEP)이 붙은 sleep 을 제한보다 오래 돌린다.
+  // bash-timeout: timeout 인자 없음 (기본값이 들어가야 한다) · bash-clamp: 상한보다 큰 값 · bash-lower: 기본보다 낮은 값
+  "bash-timeout": [bash(`sleep ${process.env.MOCK_TSLEEP ?? "43"}; echo never-printed`), { text: "after-timeout" }],
+  "bash-clamp": [{ tool: "bash", args: { command: `sleep ${process.env.MOCK_TSLEEP ?? "43"}; echo never-printed`, timeout: 9999 } }, { text: "after-clamp" }],
+  "bash-lower": [{ tool: "bash", args: { command: `sleep ${process.env.MOCK_TSLEEP ?? "43"}; echo never-printed`, timeout: 2 } }, { text: "after-lower" }],
   "sub-keys": [{ tool: "subagent", args: { agent: "scout", task: "scenario:env-keys look", level: "light" } }],
   // 여러 연결: deep 은 Claude 연결로 (E2E 가 llm.json 에 연결 claude 를 더한 뒤)
   "sub-claude": [{ tool: "subagent", args: { tasks: [{ agent: "scout", task: "claude-task review", level: "deep" }, { agent: "scout", task: "scenario:env vllm-task", level: "light" }] } }],
