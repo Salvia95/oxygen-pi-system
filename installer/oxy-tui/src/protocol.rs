@@ -24,7 +24,7 @@
 //!   {"op":"resume", "id":N, "wait":"계속"}                                  wait 가 있으면 본 화면에서 `Enter 계속` 을 기다린 뒤 대체 화면으로 돌아온다 → {"id":N}
 //!   {"op":"quit", "code":0, "summary":["본 화면에 남길 줄", …]}             터미널을 되돌리고 summary 를 찍은 뒤 code 로 끝난다
 //!   (`--mode monitor` 전용. monitor.rs 가 받는다) {"op":"monitor", kind, title, right, now, nowAt, sections, selected, keys, popup}   보기 전체. 답 없음
-//!        행: {key, marker, text, right, since, indent, prefix, emphasis, error, badge}   badge: 오른쪽 열(경과) 앞에 두 칸 띄워 그리는 짧은 글 (예: `셸 1`)
+//!        행: {key, marker, text, right, since, indent, prefix, emphasis, error, badge, warn}   badge: 오른쪽 열(경과) 앞에 두 칸 띄워 그리는 짧은 글, warn 이 있으면 warn 앞 (예: `셸 1`)   warn: badge 바로 뒤 · 경과 앞에 경고색(색을 껐으면 굵게)으로 그리는 짧은 상태 글 (예: `stuck?`). 없으면 그리지 않는다
 //!        popup: {title, lines, buttons, focus, danger}  있으면 화면 가운데에 확인 팝업. focus: 강조할 버튼의 위치, danger: 경고 모양(`! ` · 경고색)으로 그릴 버튼의 위치 (없으면 경고 버튼 없음)
 //!
 //! # 이벤트 (exe → Node)

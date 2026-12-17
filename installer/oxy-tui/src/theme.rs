@@ -185,6 +185,10 @@ pub fn ok() -> Style {
 pub fn warn() -> Style {
     fg(Color::Yellow)
 }
+/// 줄 끝에 붙는 상태 글(`stuck?`): 경고색. 색을 껐으면 굵게
+pub fn flag() -> Style {
+    if no_color() { strong() } else { warn() }
+}
 /// 위험한 확인 버튼의 강조 글자색: 노랑. 모니터에서 색을 껐으면 기본색
 pub fn danger_color() -> Color {
     if no_color() && look().monitor { Color::Reset } else { Color::Yellow }

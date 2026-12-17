@@ -8,7 +8,7 @@
 //! 키 안내는 항상 창의 맨 아래에 붙인다 (모델이 창보다 짧아도 아래에 놓인다. 길면 위쪽 줄을 자른다).
 //! 줄 모양: `<들여쓰기 칸><prefix(회색)><기호> <글>` + 오른쪽 정렬 right (since 가 있으면 right 대신 경과 m:ss).
 //! 줄이 폭을 넘으면 글을 `…` 로 줄이고 right 는 가능한 한 남긴다. 줄이 다음 줄로 넘어가지 않는다.
-//! badge 가 있으면 오른쪽 열 바로 앞에 두 칸 띄워 둔다 (`◐ worker: 결제 모듈 수정  셸 1  2:12`). 글을 먼저 줄이고, 그래도 글이 4칸도 안 남으면 badge 를 뺀다.
+//! badge 와 warn 이 있으면 오른쪽 열 바로 앞에 두 칸씩 띄워 둔다 (`◐ worker: 결제 모듈 수정  셸 1  stuck?  2:12`: 글 · badge · warn · 경과). warn 은 경고색(색을 껐으면 굵게)이다. 글을 먼저 줄이고, 그래도 글이 4칸도 안 남으면 badge, 그다음 warn 순으로 뺀다.
 //! popup 이 있으면 맨 윗줄 띠와 키 안내만 두고 그 사이를 흐리게 한 뒤 가운데에 설치 화면의 확인 팝업(parts::dialog)을 겹쳐 그린다 (draw_popup).
 //! 색: emphasis = 강조색 · error = 오류색 · 선택한 줄 = 반전 (색이 없어도 보인다). 한글 문구에 회색을 쓰지 않는다 (가로줄과 · − 기호만 회색).
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -41,8 +41,10 @@ pub struct MRow {
     pub prefix: Option<String>,
     pub emphasis: bool,
     pub error: bool,
-    /// 오른쪽 열(경과 · right) 바로 앞에 두 칸 띄워 그리는 짧은 글 (Subagent 구역의 `셸 1`). 줄이 모자라면 글을 먼저 줄이고, 그래도 안 되면 뺀다
+    /// 오른쪽 열(경과 · right) 앞에 두 칸 띄워 그리는 짧은 글 (Subagent 구역의 `셸 1`). warn 이 있으면 그 앞에 놓는다. 줄이 모자라면 글을 먼저 줄이고, 그래도 안 되면 뺀다
     pub badge: Option<String>,
+    /// badge 바로 뒤 · 경과 앞에 두 칸 띄워 경고색으로 그리는 짧은 상태 글 (`stuck?`). 없으면 그리지 않는다
+    pub warn: Option<String>,
 }
 
 /// 중지 확인 같은 팝업. 화면 가운데에 겹쳐 그린다. focus 는 buttons 의 위치
@@ -136,8 +138,8 @@ fn blank(n: usize) -> Span<'static> {
     Span::raw(" ".repeat(n))
 }
 
-/// 왼쪽 글과 오른쪽 글(두 칸 띄운 조각들: 배지 · 경과)을 폭 안에 놓는다. 폭이 모자라면 왼쪽 글을 `…` 로 줄이고,
-/// 그래도 왼쪽에 4칸이 남지 않으면 오른쪽 조각을 앞(배지)부터 하나씩 뺀다
+/// 왼쪽 글과 오른쪽 글(두 칸 띄운 조각들: 배지 · 경고 · 경과)을 폭 안에 놓는다. 폭이 모자라면 왼쪽 글을 `…` 로 줄이고,
+/// 그래도 왼쪽에 4칸이 남지 않으면 오른쪽 조각을 앞(배지 · 경고)부터 하나씩 뺀다
 fn two_sides(head: Vec<Span<'static>>, head_w: usize, text: &str, text_style: Style, right: Vec<(String, Style)>, width: usize) -> Vec<Span<'static>> {
     let avail = width.saturating_sub(head_w);
     let right: Vec<(String, Style)> = right.into_iter().filter(|(r, _)| !r.is_empty()).collect();
@@ -217,6 +219,9 @@ fn row_line(r: &MRow, selected: bool, width: usize, frame: usize, now: i64) -> L
     let mut right = Vec::new();
     if let Some(b) = r.badge.as_deref().filter(|b| !b.is_empty()) {
         right.push((b.to_string(), theme::text())); // 한글이라 회색을 쓰지 않는다
+    }
+    if let Some(f) = r.warn.as_deref().filter(|f| !f.is_empty()) {
+        right.push((f.to_string(), theme::flag()));
     }
     match (r.since, &r.right) {
         (Some(s), _) => right.push((clock(now - s), right_style)),
@@ -908,6 +913,106 @@ mod tests {
         assert!(t.ends_with("셸 1  0:22") && w(&t) == 35, "{t}");
     }
 
+    fn warn_row(text: &str, warn: &str, badge: Option<&str>, since: Option<i64>) -> MRow {
+        MRow { warn: Some(warn.into()), badge: badge.map(String::from), since, ..row("spinner", text, None, 0) }
+    }
+    fn warn_line(r: &MRow, width: usize) -> String {
+        line_text(&row_line(r, false, width, 0, NOW))
+    }
+
+    #[test]
+    fn warn_flag_sits_after_the_badge_and_before_the_elapsed_column() {
+        // 35칸: 글 · 배지 · 경고 · 경과 순, 사이는 두 칸 (글과의 사이만 남는 칸)
+        let both = warn_row("scout: 로그", "stuck?", Some("셸 1"), Some(NOW - 5_000));
+        let t = warn_line(&both, 35);
+        assert!(t.starts_with("◐ scout: 로그") && t.ends_with("셸 1  stuck?  0:05"), "{t}");
+        assert_eq!(w(&t), 35);
+        // 경고만 (좁은 창은 배지가 없다): 글 · 경고 · 경과
+        let only = warn_row("npm run build", "stuck?", None, Some(NOW - 5_000));
+        let t = warn_line(&only, 35);
+        assert_eq!(t, "◐ npm run build        stuck?  0:05");
+        assert_eq!(w(&t), 35);
+        // 경과가 없으면 경고가 오른쪽 끝
+        assert_eq!(warn_line(&warn_row("scout", "stuck?", None, None), 20), "◐ scout       stuck?");
+        // 경고가 없으면 지금과 같다
+        assert_eq!(warn_line(&MRow { since: Some(NOW - 5_000), ..row("spinner", "npm", None, 0) }, 20), "◐ npm           0:05");
+    }
+
+    #[test]
+    fn narrow_rows_shrink_the_text_first_then_drop_the_badge_then_the_warn_flag() {
+        let both = warn_row("scout: 로그", "stuck?", Some("셸 1"), Some(NOW - 5_000));
+        let only = warn_row("npm run build", "stuck?", None, Some(NOW - 5_000));
+        // 23칸: 글을 먼저 `…` 로 줄이고 경고는 남긴다
+        let t = warn_line(&only, 23);
+        assert!(t.starts_with("◐ npm") && t.contains('…') && t.ends_with("stuck?  0:05"), "{t}");
+        assert_eq!(w(&t), 23);
+        // 23칸에 배지와 경고가 같이 있으면 글이 4칸도 안 남아 배지를 먼저 뺀다. 경고는 남는다
+        let t = warn_line(&both, 23);
+        assert!(!t.contains("셸") && t.ends_with("stuck?  0:05") && t.contains('…'), "{t}");
+        assert_eq!(w(&t), 23);
+        // 경계: 19칸은 글이 정확히 4칸 남아 경고를 보이고, 18칸은 글이 4칸 아래라 경고를 뺀다
+        let t = warn_line(&only, 19);
+        assert_eq!(t, "◐ npm… stuck?  0:05");
+        assert_eq!(w(&t), 19);
+        let t = warn_line(&only, 18);
+        assert!(!t.contains("stuck?") && t.ends_with("0:05"), "{t}");
+        assert_eq!(w(&t), 18);
+        let t = warn_line(&only, 17);
+        assert!(!t.contains("stuck?") && t.ends_with("0:05"), "{t}");
+        assert_eq!(w(&t), 17);
+        let t = warn_line(&only, 16);
+        assert!(!t.contains("stuck?") && t.ends_with("0:05"), "{t}");
+        assert_eq!(w(&t), 16);
+        for width in [1, 2, 5, 9, 12, 14, 16, 23, 35] {
+            assert!(w(&warn_line(&both, width)) <= width && w(&warn_line(&only, width)) <= width, "{width}");
+        }
+    }
+
+    #[test]
+    fn warn_flag_uses_the_warning_token_not_gray_and_survives_selection() {
+        let both = warn_row("scout: 로그", "stuck?", Some("셸 1"), Some(NOW - 5_000));
+        with_look(look(Variant::Dark, false), || {
+            let line = row_line(&both, false, 35, 0, NOW);
+            assert_eq!(*style_of(&line, "stuck?"), theme::warn());
+            assert_ne!(*style_of(&line, "stuck?"), theme::sub());
+            assert_eq!(*style_of(&line, "셸 1"), theme::text());
+            // 선택 줄은 반전하되 경고 글은 그대로 남고 경고색을 잃지 않는다
+            let sel = row_line(&both, true, 35, 0, NOW);
+            assert_eq!(w(&line_text(&sel)), 35);
+            assert!(line_text(&sel).contains("stuck?"));
+            let st = *style_of(&sel, "stuck?");
+            assert_eq!(st.fg, theme::warn().fg);
+            assert!(st.add_modifier.contains(Modifier::REVERSED), "{st:?}");
+        });
+        // 밝은 바탕에서도 같은 경고 토큰이고 회색이 아니다
+        with_look(look(Variant::Light, false), || {
+            let st = *style_of(&row_line(&both, false, 35, 0, NOW), "stuck?");
+            assert_eq!(st, theme::flag());
+            assert_ne!(st, theme::sub());
+        });
+        // 색을 껐으면 굵게
+        with_look(look(Variant::Dark, true), || {
+            let st = *style_of(&row_line(&both, false, 35, 0, NOW), "stuck?");
+            assert!(st.add_modifier.contains(Modifier::BOLD) && st.fg.is_none(), "{st:?}");
+        });
+    }
+
+    #[test]
+    fn suspect_fixtures_show_the_warn_flag_in_the_warning_colour() {
+        let (at, fx) = fixtures();
+        for (name, width) in [("suspect-23x11", 23), ("suspect-35x14", 35)] {
+            let (_, _, h, _, m) = fx
+                .iter()
+                .find(|(n, ..)| n.starts_with(name))
+                .expect("suspect 예시 모델이 없다 — node tests/monitor-fixtures.mjs 로 만든다");
+            let hit = with_look(look(Variant::Dark, false), || {
+                let b = buffer(m, width, *h, at + 10_000);
+                (0..*h).any(|y| (0..width).any(|x| b[(x, y)].symbol() == "s" && b[(x, y)].fg == theme::warn().fg.unwrap_or_default()))
+            });
+            assert!(hit, "{name}: stuck? 이 경고색으로 보이지 않는다");
+        }
+    }
+
     use ratatui::buffer::Buffer;
 
     fn buffer(m: &MonitorModel, width: u16, height: u16, now: i64) -> Buffer {
@@ -1106,10 +1211,11 @@ mod tests {
         assert_eq!((mm.kind.as_str(), mm.selected.is_none(), mm.keys.len(), mm.sections[0].rows.len()), ("flow", true, 0, 1));
         assert!(matches!(apply(&mut m, r#"{"op":"quit","code":3,"summary":["끝"]}"#), Ok(Next::Quit(3, s)) if s == ["끝"]));
         // 팝업과 배지
-        apply(&mut m, r#"{"op":"monitor","kind":"jobs","sections":[{"rows":[{"marker":"spinner","text":"worker: x","badge":"셸 1","indent":0}]}],"popup":{"title":"작업 중지","lines":["a","b"],"buttons":["중지","취소"],"focus":1,"danger":0}}"#).unwrap();
+        apply(&mut m, r#"{"op":"monitor","kind":"jobs","sections":[{"rows":[{"marker":"spinner","text":"worker: x","badge":"셸 1","warn":"stuck?","indent":0},{"marker":"spinner","text":"y","indent":0}]}],"popup":{"title":"작업 중지","lines":["a","b"],"buttons":["중지","취소"],"focus":1,"danger":0}}"#).unwrap();
         let mm = m.as_ref().unwrap();
         let p = mm.popup.as_ref().unwrap();
         assert_eq!((mm.sections[0].rows[0].badge.as_deref(), p.title.as_str(), p.lines.len(), p.buttons.len(), p.focus), (Some("셸 1"), "작업 중지", 2, 2, 1));
+        assert_eq!((mm.sections[0].rows[0].warn.as_deref(), mm.sections[0].rows[1].warn.clone()), (Some("stuck?"), None));
         assert_eq!(p.danger, Some(0));
         apply(&mut m, r#"{"op":"monitor","kind":"jobs","popup":null}"#).unwrap();
         assert!(m.as_ref().unwrap().popup.is_none());
