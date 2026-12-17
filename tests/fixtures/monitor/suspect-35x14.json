@@ -1,0 +1,79 @@
+{
+  "op": "monitor",
+  "kind": "jobs",
+  "title": "Job Monitor",
+  "right": "Processing 2",
+  "now": [
+    {
+      "marker": "spinner",
+      "text": "도구 실행 중",
+      "since": 1794499910629,
+      "indent": 0,
+      "emphasis": true
+    }
+  ],
+  "nowAt": "bottom",
+  "sections": [
+    {
+      "title": "Main Background",
+      "rows": [
+        {
+          "key": "m:job-1",
+          "marker": "spinner",
+          "text": "npm run build",
+          "indent": 0,
+          "warn": "stuck?",
+          "since": 1794499881629
+        },
+        {
+          "marker": "none",
+          "text": "",
+          "indent": 0
+        },
+        {
+          "marker": "none",
+          "text": "",
+          "indent": 0
+        },
+        {
+          "marker": "none",
+          "text": "",
+          "indent": 0
+        }
+      ]
+    },
+    {
+      "title": "Subagent",
+      "rows": [
+        {
+          "key": "s:job-2",
+          "marker": "spinner",
+          "text": "scout: 로그 찾기",
+          "indent": 0,
+          "badge": "셸 1",
+          "warn": "stuck?",
+          "since": 1794499910629
+        },
+        {
+          "marker": "none",
+          "text": "",
+          "indent": 0
+        },
+        {
+          "marker": "none",
+          "text": "",
+          "indent": 0
+        },
+        {
+          "marker": "none",
+          "text": "",
+          "indent": 0
+        }
+      ]
+    }
+  ],
+  "selected": "s:job-2",
+  "keys": [
+    "▲▼ 이동  Enter 열기  s 중지  q 닫기"
+  ]
+}

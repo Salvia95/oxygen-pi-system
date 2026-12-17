@@ -83,6 +83,14 @@ function jobsState(now) {
   };
 }
 
+/** 멈춤 의심(job-lifecycle-spec §4): 같은 상태에서 npm run build(무출력)와 scout(심장 박동 끊김)에 suspect 를 단 것 */
+function suspectJobsState(now) {
+  const s = jobsState(now);
+  const mark = (id, suspect) => { const j = s.jobs.find((x) => x.id === id); j.suspect = suspect; };
+  mark("job-1", "idle"); mark("job-2", "hung");
+  return s;
+}
+
 /** subagent(job-2 scout)가 띄운 셸: 진행 중 1 · 끝난 것 1 (docs/jobs-view-spec.md §3) */
 function subStates(now) {
   const job = (id, state, label, extra = {}) => ({ id, kind: "bash", state, label, createdAt: now - sec(30), startedAt: now - sec(20), endedAt: null, exitCode: null, usage: null, log: `logs/${id}.log`, last: "", result: null, ...extra });
@@ -106,6 +114,7 @@ export async function writeFixtures({ outDir = DEFAULT_DIR, now = Date.now(), si
       flow: M.flowModel(flow, live, { sel: "p:p2.2", open: new Set(["c:flow-b"]), manualAt: 0 }, width, height, now, displayWidth, history),
       jobs: M.jobsModel(jobs, subs, live, { ...M.jobsUiInit(), sel: "s:job-2" }, width, height, now, displayWidth),
       "jobs-sub": M.jobsModel(jobs, subs, live, { ...M.jobsUiInit(), mode: "sub", sub: "job-2", sel: "c:job-1" }, width, height, now, displayWidth),
+      "suspect": M.jobsModel(suspectJobsState(now), subs, live, { ...M.jobsUiInit(), sel: "s:job-2" }, width, height, now, displayWidth),
       "jobs-popup": M.jobsModel(jobs, subs, live, { ...M.jobsUiInit(), sel: "s:job-2", confirm: { scope: "main", id: "job-2", label: "scout: 로그 찾기", agent: true, focus: "no" } }, width, height, now, displayWidth),
     };
     for (const [kind, model] of Object.entries(models)) {

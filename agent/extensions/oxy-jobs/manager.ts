@@ -3,7 +3,8 @@
 import { type ChildProcess, spawnSync } from "node:child_process";
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
-import { type JobsState, type JobSnapshot, ReclaimLog, STATE_VERSION, clipResult, lastLine, runDirName } from "./state.ts";
+import { SidePanes } from "./sidepane.ts";
+import { type JobsState, type JobSnapshot, type SuspectS, ReclaimLog, STATE_VERSION, clipResult, lastLine, runDirName } from "./state.ts";
 
 export type JobKind = "bash" | "agent";
 export type JobState = "queued" | "running" | "done" | "failed" | "stopped";
@@ -30,6 +31,8 @@ export interface Job {
   notify: boolean;        // 완료 시 모델에게 알릴지 (wait:false 로 시작한 작업)
   /** 마지막으로 출력이 있었던 시각 (주기 점검의 무출력 판단, sweep.ts). 없으면 startedAt */
   lastActivityAt?: number;
+  /** 지금 멈춘 것으로 의심되는가 (주기 점검이 계산: 모니터의 `stuck?` 배지). 알림이 작업마다 한 번인 것과 달리 출력 · 진행이 돌아오면 풀린다 */
+  suspect?: SuspectS;
   /** 주기 점검이 이미 모델에 알린 것 (무출력 · 멈춤 의심 · 진행 없음): 작업마다 한 번 */
   noticed?: Set<string>;
   /** 시스템이 끝낸 이유 (예: "time limit 60m"). 상태 파일에 싣는다 */
@@ -210,6 +213,8 @@ export class JobManager {
   /** 작업 로그 하나의 크기 상한 (바이트; 정하지 않으면 자르지 않는다). 넘으면 앞을 잘라 뒤 절반을 남긴다 (docs/job-lifecycle-spec.md D9) */
   readonly logMaxBytes: number;
   private writers = new Map<string, LogWriter>();
+  /** /jobs 로 연 옆 pane · 옆 창: 작업이 끝나면 닫는다 (sidepane.ts). 세션을 넘겨도 관리자와 함께 간다 */
+  readonly sidePanes = new SidePanes();
   /** opts.runDir: subagent 는 본 대화의 실행 폴더 아래 sub/<작업 id> 를 쓴다 (state.ts 의 subRunDir) */
   constructor(jobsDir: string, opts: { maxBash: number; maxAgents: number; runDir?: string; logMaxBytes?: number }) {
     this.jobsDir = jobsDir;
@@ -239,7 +244,10 @@ export class JobManager {
   }
 
   onChange(fn: () => void) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
-  changed() { for (const fn of this.listeners) { try { fn(); } catch { /* UI 오류는 무시 */ } } }
+  changed() {
+    for (const fn of this.listeners) { try { fn(); } catch { /* UI 오류는 무시 */ } }
+    try { this.sidePanes.settle(); } catch { /* pane 정리 실패가 작업을 막지 않는다 */ }
+  }
 
   create(kind: JobKind, label: string, notify: boolean, extra: { agent?: string; task?: string; target?: JobTarget } = {}): Job {
     const id = `job-${++this.seq}`;
@@ -299,7 +307,7 @@ export class JobManager {
     const w: LogWriter = {
       line: (s) => { put(s + "\n"); push(s); this.changed(); },
       chunk: (s) => {
-        job.lastActivityAt = Date.now();
+        this.touch(job);
         put(s);
         const parts = (partial + s).split(/\r?\n/);
         partial = parts.pop() ?? "";
@@ -324,6 +332,12 @@ export class JobManager {
     const w = this.writer(job);
     w.line(text);
     w.close();
+  }
+
+  /** 출력 · 진행이 있었다: 시각을 적고, 무출력 의심(idle)이 있었으면 다음 점검을 기다리지 않고 바로 풀어 모니터에 알린다. 박동 끊김(hung)은 박동이 돌아올 때 점검이 푼다 */
+  touch(job: Job): void {
+    job.lastActivityAt = Date.now();
+    if (job.suspect === "idle") { job.suspect = undefined; this.changed(); }
   }
 
   /** 작업이 띄운 프로세스를 회수 기록에 올리고, 끝나면 내린다 */
@@ -371,6 +385,7 @@ export class JobManager {
       log: relative(this.runDir, j.logFile).replace(/\\/g, "/"),
       last: lastLine(j.tail), result: clipResult(j.result),
       ...(j.stopReason ? { reason: j.stopReason } : {}),
+      ...(j.suspect && j.state === "running" ? { suspect: j.suspect } : {}),
     }));
     return {
       version: STATE_VERSION, pid: process.pid, startedAt: this.startedAt, updatedAt: Date.now(), closed: false,

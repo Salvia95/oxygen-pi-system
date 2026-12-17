@@ -23,6 +23,13 @@
       "modelHeight": 11
     },
     {
+      "file": "suspect-23x11.json",
+      "kind": "suspect",
+      "width": 23,
+      "height": 11,
+      "modelHeight": 11
+    },
+    {
       "file": "jobs-popup-23x11.json",
       "kind": "jobs-popup",
       "width": 23,
@@ -46,6 +53,13 @@
     {
       "file": "jobs-sub-23x12.json",
       "kind": "jobs-sub",
+      "width": 23,
+      "height": 12,
+      "modelHeight": 12
+    },
+    {
+      "file": "suspect-23x12.json",
+      "kind": "suspect",
       "width": 23,
       "height": 12,
       "modelHeight": 12
@@ -79,6 +93,13 @@
       "modelHeight": 24
     },
     {
+      "file": "suspect-23x24.json",
+      "kind": "suspect",
+      "width": 23,
+      "height": 24,
+      "modelHeight": 24
+    },
+    {
       "file": "jobs-popup-23x24.json",
       "kind": "jobs-popup",
       "width": 23,
@@ -107,6 +128,13 @@
       "modelHeight": 14
     },
     {
+      "file": "suspect-35x14.json",
+      "kind": "suspect",
+      "width": 35,
+      "height": 14,
+      "modelHeight": 14
+    },
+    {
       "file": "jobs-popup-35x14.json",
       "kind": "jobs-popup",
       "width": 35,
@@ -130,6 +158,13 @@
     {
       "file": "jobs-sub-35x28.json",
       "kind": "jobs-sub",
+      "width": 35,
+      "height": 28,
+      "modelHeight": 28
+    },
+    {
+      "file": "suspect-35x28.json",
+      "kind": "suspect",
       "width": 35,
       "height": 28,
       "modelHeight": 28

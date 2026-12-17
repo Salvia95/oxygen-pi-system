@@ -21,7 +21,8 @@ export interface Row {
   since?: number;        // 경과 시작 시각 (ms). exe 가 1초마다 m:ss 로 그린다
   indent: number;
   prefix?: string;
-  badge?: string;        // 오른쪽 열 앞에 붙는 짧은 표시 (Subagent 구역의 "셸 N"). 폭이 모자라면 exe 가 뺀다       // 트리 바 ("├ " · "└ " · "│ "). 들여쓰기 다음, 기호 앞에 흐린 색으로 (flow-view-spec §2)
+  badge?: string;        // 오른쪽 열 앞에 붙는 짧은 표시 (Subagent 구역의 "셸 N"). 폭이 모자라면 exe 가 뺀다
+  warn?: string;         // badge 바로 뒤 · 경과 앞의 짧은 상태 표시 (멈춤 의심의 "stuck?"). exe 가 경고색으로 그린다. 없으면 그리지 않는다
   emphasis?: boolean;    // 진행 중 · 제목 줄
   error?: boolean;       // 실패 · 오류색
 }
@@ -429,8 +430,12 @@ export function jobLists(state: JobsState | null, subs: Map<string, JobsState>) 
     findChild: (sub: string, id: string) => subs.get(sub)?.jobs.find((j) => j.id === id) ?? null };
 }
 
-const jobRow = (key: string, j: JobSnapshot, badge?: string): Row => ({ key, marker: jobMarker(j.state), text: j.label, indent: 0,
-  ...(badge ? { badge } : {}), ...(isActive(j) ? { since: j.startedAt ?? j.createdAt } : { right: clock((j.endedAt ?? Date.now()) - (j.startedAt ?? j.createdAt)) }) });
+const jobRow = (key: string, j: JobSnapshot, badge?: string, warn?: string): Row => ({ key, marker: jobMarker(j.state), text: j.label, indent: 0,
+  ...(badge ? { badge } : {}), ...(warn ? { warn } : {}), ...(isActive(j) ? { since: j.startedAt ?? j.createdAt } : { right: clock((j.endedAt ?? Date.now()) - (j.startedAt ?? j.createdAt)) }) });
+
+/** 멈춘 것으로 의심되는 작업의 표시 (job-lifecycle-spec §4): Row.warn 에 담는다. badge 와 따로라 좁은 폭에서 `셸 N` 이 빠져도 남는다 */
+export const SUSPECT_BADGE = "stuck?";
+const suspectWarn = (j: JobSnapshot): string | undefined => (j.suspect && isActive(j) ? SUSPECT_BADGE : undefined);
 
 /** 높이 h 의 영역: 작업이 없으면 가로 · 세로 가운데에 "-" (사용자 결정), 있으면 고른 줄이 보이게 잘라 빈 줄로 채운다 */
 export function areaRows(rows: Row[], h: number, width: number, sel: string | null): Row[] {
@@ -497,8 +502,8 @@ export function jobsModel(state: JobsState | null, subs: Map<string, JobsState>,
   }
 
   // 목록: Main Background · Subagent
-  const mainRows = L.main.map((j) => jobRow(`m:${j.id}`, j));
-  const subRows = L.agents.map((j) => { const n = L.children(j.id).length; return jobRow(`s:${j.id}`, j, n && !narrow ? `셸 ${n}` : undefined); });
+  const mainRows = L.main.map((j) => jobRow(`m:${j.id}`, j, undefined, suspectWarn(j)));
+  const subRows = L.agents.map((j) => { const n = L.children(j.id).length; return jobRow(`s:${j.id}`, j, n && !narrow ? `셸 ${n}` : undefined, suspectWarn(j)); });
   const keyList = [...mainRows, ...subRows].map((r) => r.key!);
   const sel = ui.sel && keyList.includes(ui.sel) ? ui.sel : keyList[0] ?? null;
   const right = state ? `Processing ${L.main.length + L.agents.length}` : "";

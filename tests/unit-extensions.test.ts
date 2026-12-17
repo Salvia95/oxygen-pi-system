@@ -2794,6 +2794,20 @@ test("주기 점검: 설정 기본값(30초 · 10분 · 15분 · 60분)과 시�
   } finally { keys.forEach((k, i) => { if (saved[i] === undefined) delete process.env[k]; else process.env[k] = saved[i]; }); }
 });
 
+test("비대화형 대기: 기본은 subagent 총 시간 한도 + 5분(65분)이고 한도를 따라가며, OXY_JOBS_WAIT_MS 가 먼저다", async () => {
+  const { jobsWaitMs } = await import("../agent/extensions/oxy-jobs/sweep.ts");
+  const keys = ["OXY_JOBS_WAIT_MS", "OXY_SUBAGENT_MAX_MINUTES", "OXY_SUBAGENT_MAX_MS"];
+  const saved = keys.map((k) => process.env[k]);
+  try {
+    for (const k of keys) delete process.env[k];
+    assert.equal(jobsWaitMs(), 65 * 60_000);
+    process.env.OXY_SUBAGENT_MAX_MINUTES = "120";
+    assert.equal(jobsWaitMs(), 125 * 60_000);
+    process.env.OXY_JOBS_WAIT_MS = "90000";
+    assert.equal(jobsWaitMs(), 90_000);
+  } finally { keys.forEach((k, i) => { if (saved[i] === undefined) delete process.env[k]; else process.env[k] = saved[i]; }); }
+});
+
 test("주기 점검: background 무출력 알림은 기준 시간에 작업마다 한 번, 출력이 있으면 그때부터 다시 센다, 끝내지 않는다", async () => {
   const { S, mgr, notes, t0, io, cfg, start } = await sweepRig();
   const a = start("bash"), b = start("bash");
@@ -3066,4 +3080,357 @@ test("회수로 끝낸 작업은 그 작업의 로그에 무엇을 왜 끝냈는
     assert.equal(r.killed, 1);
     assert.equal(readFileSync(join(dir, "logs", "job-1.log"), "utf8"), "$ sleep 900\n[oxy-jobs] stopped job-1 and its processes: the pi that started it had exited\n");
   } finally { P.setCreationTimeQuery(null); kid.kill(); }
+});
+
+// ---------------------------------------------------------------- 멈춤 의심 배지 (job-lifecycle-spec §4)
+test("멈춤 의심(배지): background 는 무출력이 기준에 닿으면 idle, 출력이 오면 풀리고, 바뀔 때만 changed 를 부르며 모델 알림은 한 번", async () => {
+  const { S, mgr, notes, t0, io, cfg, start } = await sweepRig();
+  let changes = 0;
+  const watch = io({ changed: () => { changes++; } });
+  const j = start("bash");
+  S.sweepJobs(mgr.list(), watch, cfg, t0 + 9 * SWEEP_MIN);
+  assert.equal(j.suspect, undefined); assert.equal(changes, 0);
+  S.sweepJobs(mgr.list(), watch, cfg, t0 + 10 * SWEEP_MIN);
+  assert.equal(j.suspect, "idle"); assert.equal(changes, 1, "의심이 생길 때 한 번");
+  assert.equal(mgr.snapshot("/x").jobs[0].suspect, "idle", "상태 파일에 실린다");
+  S.sweepJobs(mgr.list(), watch, cfg, t0 + 11 * SWEEP_MIN);
+  assert.equal(changes, 1, "같은 값이면 부르지 않는다");
+  j.lastActivityAt = t0 + 11 * SWEEP_MIN + 5000;   // 출력이 다시 나옴
+  S.sweepJobs(mgr.list(), watch, cfg, t0 + 12 * SWEEP_MIN);
+  assert.equal(j.suspect, undefined); assert.equal(changes, 2, "풀릴 때 한 번");
+  assert.ok(!("suspect" in mgr.snapshot("/x").jobs[0]));
+  S.sweepJobs(mgr.list(), watch, cfg, t0 + 22 * SWEEP_MIN);
+  assert.equal(j.suspect, "idle"); assert.equal(changes, 3, "다시 조용해지면 다시 생긴다");
+  assert.equal(notes.length, 1, "모델 알림은 작업마다 한 번 (배지와 따로)");
+  j.state = "done";
+  assert.ok(!("suspect" in mgr.snapshot("/x").jobs[0]), "끝난 작업에는 싣지 않는다");
+});
+
+test("멈춤 의심(배지): subagent 는 심장 박동이 30초 끊기면 hung, 진행이 15분 없으면 idle, 박동 · 진행이 돌아오면 풀린다", async () => {
+  const { S, mgr, t0, io, cfg, start } = await sweepRig();
+  let changes = 0, beat: number | null = null;
+  const watch = io({ changed: () => { changes++; }, heartbeat: () => beat });
+  const j = start("agent"); j.proc = { exitCode: null } as any;
+  S.sweepJobs(mgr.list(), watch, cfg, t0 + 29_000);
+  assert.equal(j.suspect, undefined);
+  S.sweepJobs(mgr.list(), watch, cfg, t0 + 31_000);
+  assert.equal(j.suspect, "hung"); assert.equal(changes, 1);
+  beat = t0 + 40_000;   // 박동이 돌아옴
+  S.sweepJobs(mgr.list(), watch, cfg, t0 + 45_000);
+  assert.equal(j.suspect, undefined); assert.equal(changes, 2);
+  // 박동은 살아 있고 진행만 없음: idle
+  const k = start("agent", t0); k.proc = { exitCode: null } as any;
+  let at = 0;
+  const fresh = io({ changed: () => { changes++; }, heartbeat: () => at - 1000 });   // 박동은 늘 1초 전
+  at = t0 + 15 * SWEEP_MIN; S.sweepJobs([k], fresh, cfg, at);
+  assert.equal(k.suspect, "idle");
+  k.lastActivityAt = at;
+  at = t0 + 16 * SWEEP_MIN; S.sweepJobs([k], fresh, cfg, at);
+  assert.equal(k.suspect, undefined, "진행이 있으면 풀린다");
+  // 프로세스가 이미 끝났으면 의심이 아니다
+  const e = start("agent"); e.proc = { exitCode: 0 } as any; e.suspect = "hung";
+  at = t0 + 20 * SWEEP_MIN; S.sweepJobs([e], fresh, cfg, at);
+  assert.equal(e.suspect, undefined);
+});
+
+test("멈춤 의심(배지): 출력이 오는 순간 바로 풀리고 화면에 알린다 (다음 점검을 기다리지 않는다)", async () => {
+  const { JobManager } = await import("../agent/extensions/oxy-jobs/manager.ts");
+  const { mkdtempSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const mgr = new JobManager(mkdtempSync(join(tmpdir(), "oxy-suspect-")), { maxBash: 1, maxAgents: 1 });
+  const j = mgr.create("bash", "mvn verify", true); j.state = "running"; j.startedAt = Date.now(); j.suspect = "idle";
+  let changes = 0; mgr.onChange(() => { changes++; });
+  const w = mgr.writer(j);
+  w.chunk("[INFO] Building");
+  w.close();
+  assert.equal(j.suspect, undefined); assert.ok(changes >= 1, "모니터가 다시 읽는다");
+});
+
+test("멈춤 의심(배지): 출력은 idle 만 바로 풀고 hung 은 심장 박동이 돌아올 때(점검)까지 둔다 — 낡은 박동으로 점검마다 깜박이지 않게", async () => {
+  const { JobManager } = await import("../agent/extensions/oxy-jobs/manager.ts");
+  const { mkdtempSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const mgr = new JobManager(mkdtempSync(join(tmpdir(), "oxy-suspect-")), { maxBash: 1, maxAgents: 1 });
+  const j = mgr.create("agent", "worker", true); j.state = "running"; j.startedAt = Date.now(); j.suspect = "hung";
+  let changes = 0; mgr.onChange(() => { changes++; });
+  mgr.touch(j);
+  assert.equal(j.suspect, "hung"); assert.equal(changes, 0, "알릴 것이 없다");
+  j.suspect = "idle"; mgr.touch(j);
+  assert.equal(j.suspect, undefined); assert.equal(changes, 1);
+});
+
+test("멈춤 의심(표시): 모니터 줄의 warn 에 stuck? — badge 의 셸 수와 따로, 좁아서(30칸 미만) 셸 수가 빠져도 남는다", async () => {
+  const { jobsModel, jobsUiInit } = await import("../agent/extensions/oxy-monitor/model.ts");
+  const now = 1_000_000;
+  const w = (s: string) => [...s].reduce((n, c) => n + (c.charCodeAt(0) > 0x2e80 ? 2 : 1), 0);
+  const job = (id: string, kind: string, label: string, extra: any = {}) => ({ id, kind, state: "running", label, createdAt: now - 90_000, startedAt: now - 72_000,
+    endedAt: null, exitCode: null, usage: null, log: `logs/${id}.log`, last: "", result: null, ...extra });
+  const st = (jobs: any[]): any => ({ version: 1, pid: 1, startedAt: 0, updatedAt: now, closed: false, cwd: "C:/w", slots: {}, control: null, jobs });
+  const state = st([job("job-1", "bash", "npm run build", { suspect: "idle" }), job("job-2", "agent", "worker: 결제", { suspect: "hung" }),
+    job("job-3", "bash", "npm test"), job("job-4", "agent", "scout: 로그")]);
+  const subs = new Map([["job-2", st([job("job-1", "bash", "sleep 9")])]]);
+  const rows = (width: number) => jobsModel(state, subs, null, jobsUiInit(), width, 24, now, w).sections.flatMap((s) => s.rows).filter((r) => r.key);
+  const wide = rows(35);
+  assert.deepEqual(wide.map((r) => [r.key, r.badge, r.warn]), [["m:job-1", undefined, "stuck?"], ["m:job-3", undefined, undefined], ["s:job-2", "셸 1", "stuck?"], ["s:job-4", undefined, undefined]]);
+  const narrow = rows(23);
+  assert.deepEqual(narrow.map((r) => [r.key, r.badge, r.warn]), [["m:job-1", undefined, "stuck?"], ["m:job-3", undefined, undefined], ["s:job-2", undefined, "stuck?"], ["s:job-4", undefined, undefined]]);
+  assert.ok(!("warn" in wide[1]) && !("warn" in wide[3]), "의심 없는 줄에는 warn 키가 없다");
+  assert.ok(wide.every((r) => !String(r.badge ?? "").includes("stuck")), "badge 에는 더 이상 stuck? 이 섞이지 않는다");
+});
+
+// ---------------------------------------------------------------- 옆 pane · 옆 창을 작업과 함께 닫기 (job-lifecycle-spec §4)
+const GIT_BASH = "C:/Program Files/Git/bin/bash.exe";
+
+test("옆 창 스크립트: 끝남 표식이 생기면 tail 이 끝나고 끝남 안내 한 줄을 보인 뒤 기다렸다가 끝난다 (한글 · 공백 · 작은따옴표가 든 경로)", { skip: process.platform !== "win32" || !existsSyncTop(GIT_BASH) }, async () => {
+  const { paneScriptText, toPosix, doneMarker } = await import("../agent/extensions/oxy-jobs/sidepane.ts");
+  const { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, existsSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { spawn } = await import("node:child_process");
+  const dir = join(mkdtempSync(join(tmpdir(), "oxy-pane-")), "한글 폴더 it's", "logs");
+  mkdirSync(dir, { recursive: true });
+  const log = join(dir, "job-1.log"), done = doneMarker(log), script = join(dir, "job-1.pane.sh");
+  assert.equal(done, join(dir, "job-1.done"));
+  writeFileSync(log, "첫 줄\n");
+  writeFileSync(script, paneScriptText(toPosix(log), toPosix(done), 2));
+  const proc = spawn(GIT_BASH, [script.replace(/\\/g, "/")], { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+  let out = "", exited = false;
+  proc.stdout.on("data", (d) => { out += d.toString(); });
+  proc.on("close", () => { exited = true; });
+  try {
+    await new Promise((r) => setTimeout(r, 2500));
+    assert.equal(exited, false, "표식이 없으면 tail -f 처럼 계속 돈다");
+    assert.match(out, /첫 줄/);
+    appendFileSync(log, "마지막 줄\n");
+    writeFileSync(done, "");
+    const t0 = Date.now();
+    while (!/작업 끝남/.test(out) && Date.now() - t0 < 8000) await new Promise((r) => setTimeout(r, 50));
+    assert.match(out, /작업 끝남 · 2초 뒤 닫힘/, "끝남 안내 한 줄");
+    assert.equal(exited, false, "안내를 보인 뒤 기다리는 동안은 아직 열려 있다");
+    while (!exited && Date.now() - t0 < 12000) await new Promise((r) => setTimeout(r, 100));
+    assert.equal(exited, true, "기다린 뒤 스스로 끝난다");
+    assert.match(out, /마지막 줄/, "끝나기 전에 마지막 출력까지 보인다");
+    assert.ok(out.indexOf("마지막 줄") < out.indexOf("작업 끝남"), "안내는 마지막 출력 뒤에 나온다");
+    assert.ok(existsSync(done));
+  } finally { if (!exited) proc.kill(); }
+});
+
+test("옆 pane 닫기: 작업이 끝나면 (끝남 · 실패 · 중지) 그 작업의 pane 만 닫고 끝남 표식을 쓴다, 실행 중이면 그대로, 한 번만", async () => {
+  const { JobManager } = await import("../agent/extensions/oxy-jobs/manager.ts");
+  const { doneMarker } = await import("../agent/extensions/oxy-jobs/sidepane.ts");
+  const { mkdtempSync, existsSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const mgr = new JobManager(mkdtempSync(join(tmpdir(), "oxy-sp-")), { maxBash: 4, maxAgents: 1 });
+  const closed: string[] = [];
+  const mk = (cmd: string) => { const j = mgr.create("bash", cmd, true); j.state = "running"; mgr.writer(j).close(); return j; };
+  const a = mk("a"), b = mk("b"), c = mk("c");
+  mgr.sidePanes.add(a, { close: () => { closed.push("a1"); } });
+  mgr.sidePanes.add(a, { close: () => { throw new Error("이미 닫힌 pane"); } });   // 닫다 실패해도 나머지는 이어진다
+  mgr.sidePanes.add(a, { close: () => { closed.push("a3"); } });
+  mgr.sidePanes.add(b, { close: () => { closed.push("b"); } });
+  mgr.changed();
+  assert.deepEqual(closed, [], "실행 중인 작업의 pane 은 그대로");
+  assert.ok(!existsSync(doneMarker(a.logFile)));
+  a.state = "failed"; mgr.changed();
+  assert.deepEqual(closed, ["a1", "a3"]); assert.ok(existsSync(doneMarker(a.logFile)), "끝남 표식");
+  assert.ok(!existsSync(doneMarker(b.logFile)) && !existsSync(doneMarker(c.logFile)), "다른 작업의 표식은 없다");
+  mgr.changed(); mgr.changed();
+  assert.deepEqual(closed, ["a1", "a3"], "한 번만");
+  mgr.stop(b.id);   // 중지도 끝이다 (stop 이 changed 를 부른다)
+  assert.deepEqual(closed, ["a1", "a3", "b"]);
+});
+
+test("옆 pane 닫기: 작업이 끝나면 settle 이 있는 pane 은 그것으로 (잠시 둔 뒤 닫기), 세션을 떠날 때(closeAll)는 close 로 바로 닫는다", async () => {
+  const { JobManager } = await import("../agent/extensions/oxy-jobs/manager.ts");
+  const { doneMarker } = await import("../agent/extensions/oxy-jobs/sidepane.ts");
+  const { mkdtempSync, existsSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const mgr = new JobManager(mkdtempSync(join(tmpdir(), "oxy-sp-")), { maxBash: 4, maxAgents: 1 });
+  const ev: string[] = [];
+  const mk = (cmd: string) => { const j = mgr.create("bash", cmd, true); j.state = "running"; mgr.writer(j).close(); return j; };
+  const a = mk("a"), b = mk("b");
+  mgr.sidePanes.add(a, { settle: () => { ev.push("a.settle"); }, close: () => { ev.push("a.close"); } });
+  mgr.sidePanes.add(b, { settle: () => { ev.push("b.settle"); }, close: () => { ev.push("b.close"); } });
+  a.state = "done"; mgr.changed();
+  assert.deepEqual(ev, ["a.settle"], "끝난 작업은 settle 만 (바로 닫지 않는다)");
+  assert.ok(existsSync(doneMarker(a.logFile)), "끝남 표식은 그대로 쓴다");
+  mgr.changed();
+  assert.deepEqual(ev, ["a.settle"], "한 번만");
+  mgr.sidePanes.closeAll();
+  assert.deepEqual(ev, ["a.settle", "b.close", "a.close"], "세션을 떠날 때는 settle 이 아니라 close (끝남으로 늦춰 둔 pane 도 바로 닫는다)");
+  assert.ok(existsSync(doneMarker(b.logFile)));
+});
+
+test("psmux pane 참조: 끝나면 바로 닫지 않고 늦춰 둔 kill-pane 을 걸고, close 는 바로 닫으며 걸어 둔 것을 거둔다 (타이머는 unref)", async () => {
+  const { psmuxPaneRef } = await import("../agent/extensions/oxy-jobs/sidepane.ts");
+  const calls: string[][] = [];
+  const run = ((a: string[]) => { calls.push(a); return { status: 0, stdout: "", stderr: "" }; }) as any;
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const a = psmuxPaneRef(run, "%5", 40);
+  a.settle!();
+  assert.deepEqual(calls, [], "끝난 직후에는 pane 을 건드리지 않는다");
+  await sleep(150);
+  assert.deepEqual(calls, [["kill-pane", "-t", "%5"]], "스크립트가 끝나지 않으면 늦춘 시각에 그 pane 을 닫는다");
+  calls.length = 0;
+  const b = psmuxPaneRef(run, "%6", 40);
+  b.settle!(); b.close!();
+  assert.deepEqual(calls, [["kill-pane", "-t", "%6"]], "close 는 바로");
+  await sleep(150);
+  assert.deepEqual(calls, [["kill-pane", "-t", "%6"]], "걸어 둔 타이머는 거둔다 (두 번 닫지 않는다)");
+});
+
+test("옆 pane 닫기: 세션을 떠날 때 (closeAll) 아직 열린 pane 을 닫고 표식을 쓴다 — 닫을 핸들이 없는 옆 창도 표식으로 끝난다", async () => {
+  const { JobManager } = await import("../agent/extensions/oxy-jobs/manager.ts");
+  const { doneMarker } = await import("../agent/extensions/oxy-jobs/sidepane.ts");
+  const { mkdtempSync, existsSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const mgr = new JobManager(mkdtempSync(join(tmpdir(), "oxy-sp-")), { maxBash: 4, maxAgents: 1 });
+  const j = mgr.create("bash", "server", true); j.state = "running"; mgr.writer(j).close();
+  let closed = 0;
+  mgr.sidePanes.add(j, { close: () => { closed++; } });
+  mgr.sidePanes.add(j, {});   // wt split-pane: 핸들이 없다
+  mgr.sidePanes.closeAll();
+  assert.equal(closed, 1); assert.ok(existsSync(doneMarker(j.logFile)));
+  mgr.sidePanes.closeAll();
+  assert.equal(closed, 1, "두 번 불러도 한 번만");
+});
+
+test("옆 pane 닫기: 세션을 떠날 때 stopAll 이 먼저 불려도 (끝남으로 늦춰 둔 pane 까지) 기록한 pane 이 바로 닫히고 늦춘 타이머는 거둔다", async () => {
+  const { JobManager } = await import("../agent/extensions/oxy-jobs/manager.ts");
+  const { psmuxPaneRef } = await import("../agent/extensions/oxy-jobs/sidepane.ts");
+  const { mkdtempSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const mgr = new JobManager(mkdtempSync(join(tmpdir(), "oxy-sp-")), { maxBash: 4, maxAgents: 1 });
+  const calls: string[][] = [];
+  const run = ((a: string[]) => { calls.push(a); return { status: 0, stdout: "", stderr: "" }; }) as any;
+  const mk = (cmd: string) => { const j = mgr.create("bash", cmd, true); j.state = "running"; j.kill = () => {}; mgr.writer(j).close(); return j; };
+  const a = mk("a"), b = mk("b");
+  mgr.sidePanes.add(a, psmuxPaneRef(run, "%5", 40));
+  mgr.sidePanes.add(b, psmuxPaneRef(run, "%6", 40));
+  mgr.stopAll(); mgr.sidePanes.closeAll();
+  assert.deepEqual(calls.map((c) => c[2]).sort(), ["%5", "%6"], "pane 마다 바로 한 번씩 닫는다");
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(calls.length, 2, "늦춘 타이머는 거두었다 (두 번 닫지 않는다)");
+  mgr.sidePanes.closeAll();
+  assert.equal(calls.length, 2, "다시 불러도 그대로");
+});
+
+test("옆 pane 닫기: 운영 순서 (closeAll 뒤 stopAll) 로 부르면 pane 마다 kill-pane 이 한 번이고 늦춘 시각이 지나도 더 오지 않는다", async () => {
+  const { JobManager } = await import("../agent/extensions/oxy-jobs/manager.ts");
+  const { psmuxPaneRef } = await import("../agent/extensions/oxy-jobs/sidepane.ts");
+  const { mkdtempSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const mgr = new JobManager(mkdtempSync(join(tmpdir(), "oxy-sp-")), { maxBash: 4, maxAgents: 1 });
+  const calls: string[][] = [];
+  const run = ((a: string[]) => { calls.push(a); return { status: 0, stdout: "", stderr: "" }; }) as any;
+  const mk = (cmd: string) => { const j = mgr.create("bash", cmd, true); j.state = "running"; j.kill = () => {}; mgr.writer(j).close(); return j; };
+  const a = mk("a"), b = mk("b");
+  mgr.sidePanes.add(a, psmuxPaneRef(run, "%5", 40));
+  mgr.sidePanes.add(b, psmuxPaneRef(run, "%6", 40));
+  mgr.sidePanes.closeAll(); mgr.stopAll();
+  assert.deepEqual(calls.map((c) => c[2]).sort(), ["%5", "%6"], "pane 마다 한 번씩");
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(calls.length, 2, "늦춘 시각 뒤에도 더 오지 않는다");
+});
+
+test("옆 pane 닫기: 늦춘 kill-pane 이 이미 나간 pane 은 세션을 떠날 때 다시 닫지 않는다", async () => {
+  const { JobManager } = await import("../agent/extensions/oxy-jobs/manager.ts");
+  const { psmuxPaneRef } = await import("../agent/extensions/oxy-jobs/sidepane.ts");
+  const { mkdtempSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const mgr = new JobManager(mkdtempSync(join(tmpdir(), "oxy-sp-")), { maxBash: 4, maxAgents: 1 });
+  const calls: string[][] = [];
+  const run = ((a: string[]) => { calls.push(a); return { status: 0, stdout: "", stderr: "" }; }) as any;
+  const j = mgr.create("bash", "a", true); j.state = "running"; mgr.writer(j).close();
+  mgr.sidePanes.add(j, psmuxPaneRef(run, "%5", 40));
+  j.state = "done"; mgr.changed();
+  await new Promise((r) => setTimeout(r, 150));
+  assert.deepEqual(calls, [["kill-pane", "-t", "%5"]], "늦춘 시각에 한 번");
+  mgr.sidePanes.closeAll();
+  assert.equal(calls.length, 1, "이미 닫은 pane 은 다시 닫지 않는다");
+});
+
+test("옆 pane 닫기: 이미 끝난 작업에 pane 을 더하면 바로 끝남 표식을 쓰고 settle 한다 (끝없이 tail 하지 않게)", async () => {
+  const { JobManager } = await import("../agent/extensions/oxy-jobs/manager.ts");
+  const { doneMarker } = await import("../agent/extensions/oxy-jobs/sidepane.ts");
+  const { mkdtempSync, existsSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const mgr = new JobManager(mkdtempSync(join(tmpdir(), "oxy-sp-")), { maxBash: 4, maxAgents: 1 });
+  const j = mgr.create("bash", "x", true); j.state = "done"; mgr.writer(j).close();
+  const ev: string[] = [];
+  mgr.sidePanes.add(j, { settle: () => { ev.push("settle"); }, close: () => { ev.push("close"); } });
+  assert.deepEqual(ev, ["settle"]); assert.ok(existsSync(doneMarker(j.logFile)));
+});
+
+test("옆 창 스크립트: 로그가 아직 없어도 (대기 중인 작업) 끝나지 않고 따라가다가 로그가 생기면 보인다", { skip: process.platform !== "win32" || !existsSyncTop(GIT_BASH) }, async () => {
+  const { paneScriptText, toPosix, doneMarker } = await import("../agent/extensions/oxy-jobs/sidepane.ts");
+  const { mkdtempSync, mkdirSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { spawn } = await import("node:child_process");
+  const dir = join(mkdtempSync(join(tmpdir(), "oxy-pane-")), "logs");
+  mkdirSync(dir, { recursive: true });
+  const log = join(dir, "job-2.log"), done = doneMarker(log), script = join(dir, "job-2.pane.sh");
+  writeFileSync(script, paneScriptText(toPosix(log), toPosix(done), 1));
+  const proc = spawn(GIT_BASH, [script.replace(/\\/g, "/")], { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+  let out = "", exited = false;
+  proc.stdout.on("data", (d) => { out += d.toString(); });
+  proc.on("close", () => { exited = true; });
+  try {
+    await new Promise((r) => setTimeout(r, 1500));
+    writeFileSync(log, "늦게 생긴 줄\n");
+    const t0 = Date.now();
+    while (!/늦게 생긴 줄/.test(out) && Date.now() - t0 < 8000) await new Promise((r) => setTimeout(r, 100));
+    assert.match(out, /늦게 생긴 줄/, "로그가 생긴 뒤에 보인다");
+    assert.equal(exited, false);
+    writeFileSync(done, "");
+    while (!exited && Date.now() - t0 < 14000) await new Promise((r) => setTimeout(r, 100));
+    assert.equal(exited, true);
+  } finally { if (!exited) proc.kill(); }
+});
+
+test("옆 창 인수: wt split-pane 은 스크립트 파일 하나만 넘긴다 (wt 가 ; 로 명령을 나누므로 인수에 ; 가 없다)", async () => {
+  const { wtPaneArgs, paneCommand } = await import("../agent/extensions/oxy-jobs/sidepane.ts");
+  const args = wtPaneArgs("job-3", "C:/Program Files/Git/bin/bash.exe", "/c/run/한글 폴더/logs/job-3.pane.sh");
+  assert.deepEqual(args, ["-w", "0", "split-pane", "--title", "job-3", "C:/Program Files/Git/bin/bash.exe", "/c/run/한글 폴더/logs/job-3.pane.sh"]);
+  assert.ok(args.every((a) => !a.includes(";")));
+  assert.equal(paneCommand("/c/run/it's/job-3.pane.sh"), `bash '/c/run/it'\\''s/job-3.pane.sh'`);
+});
+
+test("옆 pane (psmux 실제): 작업이 끝나도 잠시는 남아 끝남 안내를 보이고, 스크립트가 끝나면 기록한 pane id 만 닫히며 다른 pane 은 그대로, pane id 가 아닌 대답은 열지 못한 것으로 본다",
+  { skip: !existsSyncTop(join(import.meta.dirname, "..", "bin", "psmux.exe")) || !existsSyncTop(GIT_BASH) }, async () => {
+  const { JobManager } = await import("../agent/extensions/oxy-jobs/manager.ts");
+  const { psmuxRunner } = await import("../agent/extensions/oxy-monitor/pane.ts");
+  const { openLogPane, psmuxPaneRef, paneCommand, paneScriptText, toPosix, doneMarker } = await import("../agent/extensions/oxy-jobs/sidepane.ts");
+  const { mkdtempSync, writeFileSync, existsSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const run = psmuxRunner(join(import.meta.dirname, "..", "bin", "psmux.exe"), ["-L", `oxytest-${process.pid}`]);
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const panes = () => run(["list-panes", "-t", "t", "-F", "#{pane_id}"]).stdout.trim().split(/\r?\n/).filter(Boolean);
+  assert.equal(openLogPane((() => ({ status: 0, stdout: "not a pane id\n", stderr: "" })) as any, "%0", "x"), null);
+  assert.equal(openLogPane((() => ({ status: 1, stdout: "%7\n", stderr: "fail" })) as any, "%0", "x"), null);
+  try {
+    run(["new-session", "-d", "-s", "t", "-x", "120", "-y", "30", "sleep 120"]);
+    await sleep(1500);
+    const pi = panes()[0];
+    const mgr = new JobManager(mkdtempSync(join(tmpdir(), "oxy-sp-")), { maxBash: 4, maxAgents: 1 });
+    const job = mgr.create("bash", "sleep 30", true); job.state = "running";
+    mgr.writer(job).line("$ sleep 30");
+    const other = run(["split-window", "-t", pi, "-h", "-d", "-P", "-F", "#{pane_id}", "sleep 120"]).stdout.trim();
+    const script = join(mgr.runDir, "logs", "job-1.pane.sh");
+    writeFileSync(script, paneScriptText(toPosix(job.logFile), toPosix(doneMarker(job.logFile)), 2));
+    const id = openLogPane(run, pi, paneCommand(toPosix(script)));
+    assert.match(id ?? "", /^%\d+$/);
+    mgr.sidePanes.add(job, psmuxPaneRef(run, id!, 30_000));   // 늦춘 kill-pane 은 이 테스트가 끝난 뒤라 스크립트가 스스로 끝나는 것을 본다
+    await sleep(500);
+    assert.ok(panes().includes(id!) && panes().includes(other), `열렸다: ${panes()}`);
+    job.state = "done"; mgr.changed();
+    await sleep(500);
+    assert.ok(panes().includes(id!), `작업이 끝난 직후에도 pane 은 남는다: ${panes()}`);
+    let shown = "";
+    for (let i = 0; i < 16 && !/작업 끝남/.test(shown); i++) { await sleep(250); shown = run(["capture-pane", "-p", "-t", id!]).stdout; }
+    assert.match(shown, /작업 끝남/, "끝남 안내가 pane 에 보인다");
+    for (let i = 0; i < 40 && panes().includes(id!); i++) await sleep(250);
+    assert.ok(!panes().includes(id!), `기다린 뒤 스크립트가 끝나 그 pane 이 닫힌다: ${panes()}`);
+    assert.ok(panes().includes(other) && panes().includes(pi), "다른 pane 은 그대로");
+    assert.ok(existsSync(doneMarker(job.logFile)));
+  } finally { run(["kill-server"]); }
 });

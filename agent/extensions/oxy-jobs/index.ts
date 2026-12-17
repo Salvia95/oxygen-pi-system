@@ -10,7 +10,7 @@
  *
  * 환경변수: OXY_LLM_MAX_CONCURRENT (subagent 동시 실행, 기본 2), OXY_JOBS_MAX_CONCURRENT (bash 작업, 기본 4),
  *           OXY_SUBAGENT_MAX_DEPTH (기본 1: subagent 안에서는 subagent 를 쓰지 않음), OXY_VLLM_METRICS=on (혼잡 시 시작 대기),
- *           OXY_JOBS_WAIT_MS (비대화형에서 작업을 기다리는 최대 시간, 기본 30분), 끄기 OXY_JOBS=off
+ *           OXY_JOBS_WAIT_MS (비대화형에서 작업을 기다리는 최대 시간, 기본 subagent 총 시간 한도 + 5분 = 65분), 끄기 OXY_JOBS=off
  * 수명 관리 (docs/job-lifecycle-spec.md §4 §5, sweep.ts): OXY_JOBS_SWEEP_SEC (점검 간격, 기본 30), OXY_JOBS_IDLE_NOTICE (background 무출력 알림 분, 기본 10),
  *           OXY_SUBAGENT_IDLE_NOTICE (subagent 진행 없음 알림 분, 기본 15), OXY_SUBAGENT_MAX_MINUTES (subagent 총 시간 한도 분, 기본 60),
  *           OXY_JOBS_LOG_MAX_MB (작업 로그 상한, 기본 20). 시험 전용 밀리초 값: OXY_JOBS_SWEEP_MS · OXY_JOBS_IDLE_NOTICE_MS · OXY_SUBAGENT_IDLE_NOTICE_MS · OXY_SUBAGENT_MAX_MS
@@ -22,12 +22,14 @@ import { pathToFileURL } from "node:url";
 import { type ExtensionAPI, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { blocked, enabled, envInt, harnessHome } from "../_lib/common.ts";
-import { pinArgs, resolveMuxTarget } from "../_lib/psmux.ts";
+import { resolveMuxTarget } from "../_lib/psmux.ts";
 import { inspect } from "../oxy-bash-guard.ts";
 import { clip } from "../oxy-context-budget.ts";
+import { psmuxRunner } from "../oxy-monitor/pane.ts";
 import { type Job, JobManager, bashJobScript, bashKiller, fmtDuration, isStopped } from "./manager.ts";
 import { reclaimRuns } from "./reclaim.ts";
-import { createNotifier, createSweeper, fileIo, noteLeftover, reclaimMessage, sweepConfig, sweepJobs } from "./sweep.ts";
+import { openLogPane, paneCommand, psmuxPaneRef, toPosix, writePaneScript, wtPaneArgs } from "./sidepane.ts";
+import { createNotifier, createSweeper, fileIo, jobsWaitMs, noteLeftover, reclaimMessage, sweepConfig, sweepJobs } from "./sweep.ts";
 import { type ControlResult, ControlInbox, StateWriter, pruneRuns, subRunFromEnv } from "./state.ts";
 import { type AgentDef, type LevelTarget, loadAgents, runSubagent } from "./subagent.ts";
 import { harnessRoot, INHERIT_ENV, sharedLlm } from "../oxy-llm.ts";
@@ -155,7 +157,7 @@ export default async function (pi: ExtensionAPI) {
 
   // pi 가 스스로 죽는 경우(예외 · stdout 파이프 EPIPE 등)에도 session_shutdown 이 불리지 않는다: 이 실행의 작업을 exit 때 멈춘다 (background bash 의 MSYS 트리가 남지 않게).
   // 본 대화 pi 가 강제 종료되면 이 코드도 돌지 못한다: 그때는 다음 세션의 회수(reclaim.ts)가 맡는다
-  const stopJobsOnExit = () => { mgr.stopAll(); writer?.close(); };
+  const stopJobsOnExit = () => { mgr.sidePanes.closeAll(); mgr.stopAll(); writer?.close(); };
   process.once("exit", stopJobsOnExit);
 
   // ---------------------------------------------------------------- 완료 알림
@@ -358,7 +360,7 @@ export default async function (pi: ExtensionAPI) {
   pi.on("agent_before_settle", async (event: any, ctx: any) => {
     if (ctx?.hasUI) return undefined;
     const pending = mgr.active().filter((j) => j.notify);
-    if (pending.length) await mgr.waitAll(pending, envInt("OXY_JOBS_WAIT_MS", 30 * 60 * 1000));
+    if (pending.length) await mgr.waitAll(pending, jobsWaitMs());
     const done = mgr.unreported();
     const stalled = notifier.drain((id) => mgr.get(id));
     if (!done.length && !stalled.length) return undefined;
@@ -385,7 +387,10 @@ export default async function (pi: ExtensionAPI) {
         ...(psmux ? ["옆 pane 에 로그 열기 (psmux)"] : process.env.WT_SESSION ? ["옆 창에 로그 열기 (Windows Terminal)"] : []),
         ...(job.state === "running" || job.state === "queued" ? ["중지"] : []), "닫기"];
       const act = await ctx.ui.select(`${job.id} · ${job.state}`, actions);
-      const posix = job.logFile.replace(/\\/g, "/").replace(/^([A-Za-z]):/, (_m: string, d: string) => `/${d.toLowerCase()}`);
+      const posix = toPosix(job.logFile);
+      const running = job.state === "running" || job.state === "queued";
+      // 실행 중인 작업의 pane 은 작업과 함께 닫힌다 (sidepane.ts). 이미 끝난 작업의 로그는 닫을 때가 없어 예전처럼 tail 만 붙인다
+      const paneCmd = () => (running ? paneCommand(toPosix(writePaneScript(job))) : `tail -n 100 -f '${posix}'`);
       if (act === "로그 보기") {
         const text = existsSync(job.logFile) ? readFileSync(job.logFile, "utf8").split(/\r?\n/).slice(-300).join("\n") : job.tail.join("\n");
         await ctx.ui.editor(`${job.id} 로그 (마지막 300줄 · 편집 내용은 저장되지 않음)`, text);
@@ -394,11 +399,15 @@ export default async function (pi: ExtensionAPI) {
         // 서버 · 세션을 못 박는다 (_lib/psmux.ts: $TMUX 의 서버에 닿지 못하면 psmux 가 기본 서버의 다른 세션에 연다)
         const pin = resolveMuxTarget(psmux);
         if (!pin) { ctx.ui.notify("psmux 세션을 찾지 못했습니다. 잠시 뒤 다시 열어 보세요.", "warning"); return; }
-        spawn(psmux, pinArgs(["split-window", "-t", process.env.TMUX_PANE ?? "", "-h", "-d", "-l", "40%", `tail -n 100 -f '${posix}'`], pin),
-          { detached: true, stdio: "ignore", windowsHide: true }).unref();
+        const run = psmuxRunner(psmux, [], pin);
+        const id = openLogPane(run, process.env.TMUX_PANE ?? "", paneCmd());
+        if (!id) { ctx.ui.notify("옆 pane 을 열지 못했습니다.", "warning"); return; }
+        if (running) mgr.sidePanes.add(job, psmuxPaneRef(run, id));
       } else if (act?.startsWith("옆 창")) {
-        spawn("wt.exe", ["-w", "0", "split-pane", "--title", job.id, shellPath(agentDir), "-c", `tail -n 100 -f '${posix}'`],
+        const sh = shellPath(agentDir);
+        spawn("wt.exe", running ? wtPaneArgs(job.id, sh, toPosix(writePaneScript(job))) : ["-w", "0", "split-pane", "--title", job.id, sh, "-c", `tail -n 100 -f '${posix}'`],
           { detached: true, stdio: "ignore", windowsHide: true }).unref();
+        if (running) mgr.sidePanes.add(job, {});   // 핸들이 없다: 작업이 끝나면 끝남 표식을 보고 pane 의 스크립트가 안내를 보인 뒤 스스로 끝난다
       } else if (act === "중지") {
         mgr.stop(job.id);
         ctx.ui.notify(`${job.id} 중지`, "warning");
@@ -436,7 +445,7 @@ export default async function (pi: ExtensionAPI) {
       SHARED.handoff = mgr;
       for (const off of offs) off();
       uiCtx = null;
-    } else { mgr.stopAll(); mgr.reclaim.close(); }
+    } else { mgr.sidePanes.closeAll(); mgr.stopAll(); mgr.reclaim.close(); }
     if (timer) clearInterval(timer);
     sweeper.stop();
     process.off("exit", stopJobsOnExit);

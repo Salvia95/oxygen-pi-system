@@ -35,9 +35,16 @@ export function sweepConfig(): SweepConfig {
   };
 }
 
+/** 비대화형 본 대화가 남은 작업을 기다리는 최대 시간: 기본은 subagent 총 시간 한도 + 5분 (안쪽 < 바깥쪽), OXY_JOBS_WAIT_MS 가 먼저다 */
+export function jobsWaitMs(): number {
+  return envInt("OXY_JOBS_WAIT_MS", sweepConfig().agentMaxMs + 5 * MIN);
+}
+
 export interface SweepIo {
   /** 모델에 의심을 알린다 (한 줄). 대답을 시키지 않고 다음 요청에 실려 간다. 끝낸 작업은 알리지 않는다: 완료 알림이 이유와 함께 알린다 */
   notify(job: Job, text: string): void;
+  /** 작업의 멈춤 의심(job.suspect)이 바뀌었다: 모니터가 다시 읽게 한다 */
+  changed?(): void;
   /** 작업을 끝낸다 (이유를 로그 · 상태에 남긴다) */
   stop(job: Job, reason: string): void;
   /** subagent 가 자기 실행 폴더에 쓰는 상태 파일의 마지막 갱신 시각 (없으면 null) */
@@ -78,23 +85,35 @@ function sweepOne(job: Job, io: SweepIo, cfg: SweepConfig, now: number): void {
   const once = (key: string, text: string) => { if (!seen.has(key)) { seen.add(key); io.notify(job, text); } };
   const lastActive = Math.max(job.lastActivityAt ?? 0, job.startedAt);
   if (job.kind === "bash") {
-    if (now - lastActive >= cfg.bashIdleMs) once("idle", notices.bashIdle(job, cfg.bashIdleMs));
+    const idle = now - lastActive >= cfg.bashIdleMs;
+    if (idle) once("idle", notices.bashIdle(job, cfg.bashIdleMs));
+    suspect(job, io, idle ? "idle" : undefined);
     return;
   }
   const exited = job.proc !== undefined && job.proc.exitCode !== null;
-  if (exited) return;   // 프로세스는 이미 끝났고 기록만 곧 끝난다: 끝낼 것도 알릴 것도 없다
+  if (exited) { suspect(job, io, undefined); return; }   // 프로세스는 이미 끝났고 기록만 곧 끝난다: 끝낼 것도 알릴 것도 없다
   if (now - job.startedAt >= cfg.agentMaxMs) {
     job.stopNote = stopNotes.timeLimit(cfg.agentMaxMs);
     try { io.stop(job, `time limit ${limitText(cfg.agentMaxMs)}`); } catch (e) { if (!isStopped(job)) job.stopNote = undefined; throw e; }
     return;
   }
   const beat = Math.max(io.heartbeat(job) ?? 0, job.startedAt);
-  if (job.proc && now - beat >= cfg.hungMs) once("hung", notices.agentHung(job, cfg.hungMs));
+  const hung = Boolean(job.proc) && now - beat >= cfg.hungMs;
+  if (hung) once("hung", notices.agentHung(job, cfg.hungMs));
+  let idle = false;
   if (now - lastActive >= cfg.agentIdleMs) {
     const until = io.waitingUntil(job);
     if (until !== null && until > now) job.lastActivityAt = now;   // 한도 대기는 진행 없음이 아니다: 기다림이 끝난 때부터 다시 센다
-    else once("idle", notices.agentIdle(job, cfg.agentIdleMs));
+    else { idle = true; once("idle", notices.agentIdle(job, cfg.agentIdleMs)); }
   }
+  suspect(job, io, hung ? "hung" : idle ? "idle" : undefined);
+}
+
+/** 멈춤 의심은 알림(작업마다 한 번)과 달리 지금 상태다: 바뀔 때만 모니터에 알린다 */
+function suspect(job: Job, io: SweepIo, next: Job["suspect"]): void {
+  if (job.suspect === next) return;
+  job.suspect = next;
+  io.changed?.();
 }
 
 /** 시스템이 작업을 끝낸다: 이유를 작업 로그와 상태에 남기고 끝낸다 (끝내는 길은 mgr.stop 의 job.kill) */
@@ -109,6 +128,7 @@ export function fileIo(mgr: JobManager, base: Pick<SweepIo, "notify">): SweepIo 
   const dirOf = (job: Job) => { try { return subRunDir(mgr.runDir, job.id); } catch { return null; } };
   return {
     notify: base.notify,
+    changed: () => mgr.changed(),
     stop: (job, reason) => stopWithReason(mgr, job, reason),
     heartbeat: (job) => { const d = dirOf(job); return d ? readState(d)?.updatedAt ?? null : null; },
     waitingUntil: (job) => {

@@ -15,6 +15,8 @@ const RESULT_MAX = 2000;
 
 export type JobKindS = "bash" | "agent";
 export type JobStateS = "queued" | "running" | "done" | "failed" | "stopped";
+/** 멈춤 의심: idle = 무출력 · 진행 없음이 기준을 넘음, hung = subagent 심장 박동이 끊김 (sweep.ts). 모니터가 `stuck?` 배지로 보인다 */
+export type SuspectS = "idle" | "hung";
 
 export interface JobSnapshot {
   id: string;
@@ -35,6 +37,8 @@ export interface JobSnapshot {
   result: string | null; // subagent 최종 답변 앞부분
   /** 시스템이 끝낸 이유 (예: "time limit 60m"). 모니터는 모르는 필드를 무시한다 */
   reason?: string;
+  /** 지금 멈춘 것으로 의심되는 실행 중인 작업 (주기 점검이 계산하고 출력 · 진행이 돌아오면 풀린다) */
+  suspect?: SuspectS;
 }
 
 export interface SlotSnapshot { running: number; limit: number; waiting: number }
