@@ -10,6 +10,8 @@ pi 가 띄운 셸 · subagent · 그 자식들이 pi 보다 오래 남거나(누
 - D12 (단계 4 구현 중 추가, 사용자 2026-12-16 "분리하지 않음"): 자식 pi 를 분리하지 않는다. 자식은 OS 가 부모와 같이 끝내고, 자식의 bash 작업은 다음 세션 회수(§3.2)가 끝낸다. 분리 + 자기 종료 안은 콘솔 창 · 감시 실패 시 남는 자식 pi · Ctrl+C 그룹 위험으로 고르지 않았다 (§3.3).
 - D13 (단계 5 구현 중 추가, 사용자 2026-12-16 "bash 실행부 교체"): 시간 초과 · 중단 뒤 남는 MSYS 손자(Q2)는 `bash` 도구를 pi 의 공식 덮어쓰기 경로로 다시 등록해 실행 층에서만 막는다 (`agent/extensions/oxy-bash-override.ts` · `_lib/fgbash.ts`). 정상 종료 뒤 남은 자식은 끝내지 않는다 (D8 과 같은 이유). 명령 앞에 붙이기(`event.input` 변경) · `BASH_ENV` · 명령줄 조회 · 그대로 두기 안은 고르지 않았다. 사용자가 친 `!` 명령(`user_bash`)은 범위 밖.
 - D7 값 조정 (단계 10 구현 중 발견, 사용자 2026-12-17 "50초로 변경 승인"): dbhub 는 `query_timeout` + 5초를 클라이언트 기한으로 쓴다 (dbhub 1.x `dist`). 55초면 그 기한이 pi MCP `timeout` 60초와 같아져 §2 원칙 3 (안쪽 < 바깥쪽) 이 깨지므로 `query_timeout = 50` 으로 둔다. MCP `timeout = 60` 은 그대로.
+- 단계 8 (사용자 2026-12-17, AskUserQuestion "2행만 (Recommended)"): `docs/tui-spec.md` §14 Tweak 실행 제한을 승인했다. Tweak 에는 `명령 실행 시간 제한` (`OXY_BASH_TIMEOUT`) · `subagent 실행 시간 제한` (`OXY_SUBAGENT_MAX_MINUTES`) 두 행만 두고 나머지는 `agent/oxy.env` 로만 바꾼다. 사용자는 이것이 §2 원칙 5 를 좁힌다는 것을 보고 골랐다 (원칙 5 를 고침).
+- D14 (단계 8 초안 검토 중 추가, 사용자 2026-12-17 "대기를 65분으로 늘림 (Recommended)"): 비대화형(`pi -p`)이 끝나기 전에 남은 작업을 기다리는 시간(`OXY_JOBS_WAIT_MS`)의 기본을 subagent 총 시간 한도 + 5분으로 한다 (기본 60분이면 65분, Tweak 에서 한도를 바꾸면 따라감). `OXY_JOBS_WAIT_MS` 를 직접 주면 그 값이 먼저다. §10 D14.
 - D10: Q7 실측 전까지는 (b) (다음 세션의 회수 §3.2 만)와 같다. Q7 결과가 나오면 (a) · (b) 를 사용자에게 묻고 여기에 더한다.
 - §9 범위 밖 (Windows Job Object 를 쓰지 않음) 을 확인했다.
 - 승인하지 않은 승인 지점 (그때 따로 묻는다): 단계 5 · 9 의 실제 모델 확인 (과금 LLM), 단계 7 · 8 · 마무리 실측의 사용자 화면 캡처, 설치본 반영.
@@ -48,7 +50,7 @@ pi 가 띄운 셸 · subagent · 그 자식들이 pi 보다 오래 남거나(누
 2. 조용한 것은 알리고, 한도를 넘은 것만 끝낸다. 출력이 없다는 이유만으로 끝내지 않는다.
 3. 안쪽 제한은 바깥 제한보다 짧다 (도구 제한 < 작업 제한 < subagent 제한, dbhub `query_timeout` < MCP `timeout`). 바깥 제한이 지나면 그 아래 트리 전체를 끝낸다.
 4. 모델은 한도를 올릴 수 있지만 상한(사용자가 정한 값)까지만이다.
-5. 값은 Tweak 실행 제한에서 바꾼다 (단계 B). 단계 A 는 새 값 없이 동작한다.
+5. 작업을 끝내는 기본 값 둘(`명령 실행 시간 제한` · `subagent 실행 시간 제한`)은 Tweak 실행 제한에서, 알림 · 로그 상한 · 점검 간격 · 모델이 올릴 수 있는 상한(`OXY_BASH_TIMEOUT_MAX`)은 `agent/oxy.env` 에서 바꾼다 (단계 B, 사용자 2026-12-17 `docs/tui-spec.md` §14 D1 로 좁힘. `OXY_JOBS_MAX_MINUTES` 행은 단계 9 뒤). 단계 A 는 새 값 없이 동작한다.
 6. 회수하지 못한 것을 지우지 않는다: 실행 폴더는 그 안의 기록된 프로세스를 회수한 뒤에만 정리한다.
 7. 회수 · 중지는 남는다: 무엇을 왜 끝냈는지 작업 로그와 알림에 한 줄을 남긴다.
 
@@ -84,7 +86,7 @@ pi 가 띄운 셸 · subagent · 그 자식들이 pi 보다 오래 남거나(누
 - 멈춤 의심: §5 의 신호가 기준을 넘으면 모니터(Job Monitor 배지)와 모델(작업 알림 메시지)에 알린다. 끝내지 않는다.
 - 한도: §5 의 총 시간 한도를 넘으면 그 작업 트리를 끝내고 `failed` 대신 `stopped` 와 이유(`time limit 60m`)를 기록 · 알린다.
 - 남은 손자: 작업이 끝났는데 그 MSYS 그룹에 프로세스가 남았으면 보고만 한다 (서버를 일부러 띄운 경우가 있다, D8).
-- 옆 pane · 옆 창(F10): 띄울 때 psmux pane id 를 기록하고 작업이 끝나거나 세션이 끝나면 그 pane 만 닫는다. `wt split-pane` 은 닫을 핸들이 없어(§7 Q8) `tail -f --pid=<MSYS pid>` 처럼 작업과 함께 끝나는 명령으로 띄운다.
+- 옆 pane · 옆 창(F10): 띄울 때 psmux pane id 를 기록하고 작업이 끝나거나 세션이 끝나면 그 pane 만 닫는다. `wt split-pane` 은 닫을 핸들이 없어(§7 Q8) 작업마다 스크립트 `logs/<id>.pane.sh` 로 띄운다: `tail -n 100 -F` 로 따라 보다가 끝남 표식 `logs/<id>.done` 이 생기면 `작업 끝남 · 10초 뒤 닫힘` 을 보이고 10초 기다렸다가 끝난다. psmux 는 여기에 더해 기록한 pane id 로 12초 뒤 `kill-pane` 을 늦춰 걸고, 세션이 끝나거나 나갈 때는 바로 닫는다.
 - 로그 상한(F11): 작업 로그가 N MB 를 넘으면 앞부분을 잘라 뒤쪽 절반을 남기고 첫 줄에 잘랐다고 적는다 (D9).
 
 ## 5. 작업 유형별 시간 제한 (초안 값)
@@ -102,6 +104,7 @@ pi 가 띄운 셸 · subagent · 그 자식들이 pi 보다 오래 남거나(누
 - 유한 작업과 서비스를 가리는 방법: `background` 에 선택 인자(예: `service: true`, `timeout`)를 두고 기본은 유한 작업 (D3). 도구 설명이 바뀌므로 모델이 읽는 글이다: `skill-evaluator` 의 실제 모델 측정이 필요하고, 과금 LLM 이라 사용자 승인이 필요하다 (`.claude/rules/project-constraints.md`). 따로 단계로 둔다 (단계 9).
 - 인자가 생기기 전에는 background 에 총 시간 한도를 두지 않는다 (서버를 60분에 끊지 않게). 무출력 알림만 한다.
 - 총 시간은 `startedAt` 부터 센다 (슬롯 · vLLM 대기 뒤, `index.ts:177` · `subagent.ts:120`).
+- 비대화형(`pi -p`) 본 대화는 끝나기 전에 남은 작업(`notify` 가 있는 background · 기다리지 않는 subagent)을 `OXY_JOBS_WAIT_MS` 까지 기다리고, 넘으면 끝난 것만 넘기고 이어 간다 (`index.ts:363` `agent_before_settle`). 기본은 subagent 한도 + 5분 = 65분이라 원칙 3 (안쪽 < 바깥쪽) 을 지킨다 (D14, 구현됨 2026-12-17).
 - 실측 (2026-12-16, 단계 1, 기록 수: 설치본 실행 폴더 23개 · 작업 61개 (bash 55 · subagent 6, 작업 시작 2026-11-12 ~ 11-22), 저장소 실행 폴더 5개 · 상태 기록이 있는 작업 0개): 기존 `agent/jobs` 기록을 읽기만 했다 (LLM · 새 실행 없음). 명령 글 · 출력은 옮기지 않고 유형별 개수 · 분포만 냈다. 증거: 이 줄과 진행판 `job-lifecycle/1`.
   - 분류: 작업 이름(명령)을 소문자로 바꾸고 `/dev/null` 을 뺀 뒤 앞 규칙부터 — 서버(`serve` · `server` · `dev` · `watch` · `start` · `spring-boot:run` …) → 시험(`test` · `tests` · `pytest` · `jest` · `e2e` …) → 내려받기(`curl` · `wget` · `clone` · `npm install` …) → 빌드(`build` · `mvn` · `gradle` · `cargo` · `tsc` · `make` …) → 기타. 분위수는 nearest-rank. 기준: 걸린 시간이 있는 기록이 유형마다 10개 이상이면 값의 근거로 쓴다.
 
@@ -129,8 +132,9 @@ pi 가 띄운 셸 · subagent · 그 자식들이 pi 보다 오래 남거나(누
 | `OXY_SUBAGENT_IDLE_NOTICE` · `OXY_SUBAGENT_MAX_MINUTES` | subagent 진행 없음 알림 · 총 시간 (분) | 15 · 60 |
 | `OXY_JOBS_LOG_MAX_MB` | 작업 로그 상한 | 20 |
 | `OXY_JOBS_SWEEP_SEC` | 주기 점검 간격 (Tweak 에는 두지 않음) | 30 |
+| `OXY_JOBS_WAIT_MS` (있던 값) | 비대화형 본 대화가 남은 작업을 기다리는 최대 시간 (밀리초, Tweak 에는 두지 않음) | 기본: subagent 총 시간 + 5분 = 65분 (D14, 구현됨 2026-12-17) |
 
-- Tweak 실행 제한 행(`installer/tweak.mjs:283-291` 의 `LIMITS`)에 더할 행과 문구는 `docs/tui-spec.md` 의 Tweak 실행 제한 절에 초안을 쓰고 사용자 승인 뒤 만든다. 줄 입력 번호가 바뀌면 `tests/installer-sandbox.sh` 를 먼저 고친다 (`project-constraints.md`).
+- Tweak 실행 제한 행(`installer/tweak.mjs:283-291` 의 `LIMITS`)과 문구는 `docs/tui-spec.md` §14 (승인 2026-12-17): `OXY_BASH_TIMEOUT` · `OXY_SUBAGENT_MAX_MINUTES` 두 행만. 줄 입력 번호가 바뀌므로 `tests/installer-sandbox.sh` 를 먼저 고친다 (`project-constraints.md`).
 - 시험에서 기다리지 않도록 같은 값의 밀리초 변수(`*_MS`)를 시험 전용으로 둘지는 구현에서 정한다.
 
 ## 7. 확인한 것과 확인 필요
@@ -144,7 +148,7 @@ pi 가 띄운 셸 · subagent · 그 자식들이 pi 보다 오래 남거나(누
 | Q5 | 생성 시각 조회 방법 · 비용 · 정밀도 | 확인 필요. `Get-CimInstance Win32_Process` 의 `CreationDate` (정밀, 약 1–2초) 와 `ps -W` 의 `STIME` (초 단위, 하루 넘으면 날짜만). 권장은 `Get-CimInstance` 를 pid 여럿에 한 번. 단계 2 에서 시간 · 오차를 잰다 |
 | Q6 | 본 대화 pi 가 죽으면 자식 pi 가 `stdout` 쓰기 실패(EPIPE)로 끝나는가 | 확인함 (단계 4, 2026-12-16): EPIPE 가 아니라 libuv 의 job(부모가 죽으면 구성원을 끝냄)으로 약 1초 안에 `exit` 이벤트 없이 끝난다. 자식의 MSYS bash 작업은 job 에서 빠져나가 남는다. 분리(`detached`)한 자식은 살아남는다 (node 만으로 따로 확인) |
 | Q7 | Windows Terminal 탭 · psmux pane 을 닫으면 pi 가 `session_shutdown` 없이 끝나는가 (F15) | 확인 필요 (승인 필요: 사용자 화면을 여는 캡처). 그렇다면 D10 |
-| Q8 | `wt split-pane` 으로 연 창을 닫을 방법 | 확인 필요. 핸들이 없어 §4 처럼 작업과 함께 끝나는 명령으로 띄우는 것을 권장 |
+| Q8 | `wt split-pane` 으로 연 창을 닫을 방법 | 핸들이 없다. 끝남 표식 `logs/<id>.done` 과 pane 스크립트가 스스로 끝나는 것으로 닫는다 (§4). 확인함 2026-12-17, 단위: Git Bash 실제 스크립트; 실제 WT 분할 창 닫힘 캡처는 없음 |
 | Q9 | 비 Windows 에서의 중지 (F18) | 이 배포판의 대상은 Windows 11 이다. 비 Windows 는 시험(CI)에서만 쓰인다. D11 |
 | Q10 | 값의 근거 | 확인함 (단계 1, 2026-12-16): §5 실측. 빌드 · 시험만 근거가 되고 (10건 이상), 서버 · subagent · 내려받기 · foreground `bash` 는 기록이 없거나 부족하다 |
 
@@ -164,9 +168,10 @@ pi 가 띄운 셸 · subagent · 그 자식들이 pi 보다 오래 남거나(누
 - 나눔 (부모, 2026-12-16): 화면 · 과금 승인 없이 할 수 있는 6a (주기 점검 · 알림 · 총 시간 한도, 알림은 대화에 한 줄) · 7a (로그 상한) 를 먼저 하고, 승인이 필요한 6b (Job Monitor 배지) · 7b (옆 pane · 옆 창) 는 진행판에 따로 둔다. 의심 알림(무출력 · 멈춤 · 진행 없음)은 모델을 깨우지 않고 다음 요청에 실려 간다 (`deliverAs: "nextTurn"`), 시간 한도 중지만 완료 알림처럼 깨운다 (작은 예산).
 6. 주기 점검 · 멈춤 알림 · 총 시간 한도 (§4 §5) — cli-harness-implementer. 확인: 단위 (가짜 시계: 무출력 알림 · 총 시간 끝냄 · 대기 시간 빼기 · 알림은 한 번만) + E2E (짧은 한도로 background 1개 끝냄, 알림 메시지가 모델 요청에 들어감).
 7. 옆 pane 닫기 · 로그 상한 (§4) — cli-harness-implementer. 확인: 단위 (psmux `-L oxytest-<pid>`: 작업이 끝나면 기록한 pane 만 닫힘) · 로그 상한 단위 시험. 실측: 대화형 pi + mock, mintty 80×24 에서 옆 pane 이 작업과 함께 닫힘 [승인 필요: 사용자 화면].
-8. Tweak 실행 제한 행 (§6) — `docs/tui-spec.md` 절 초안 승인 뒤 cli-harness-implementer (`installer/tweak.mjs`), `oxy-tui` 는 바꾸지 않을 것으로 봄. 자동 검증: 단위 + `bash tests/installer-sandbox.sh` (줄 입력 번호를 먼저 고침). 실측: `.claude/skills/oxygen-tui/references/verification.md` 의 캡처 (mintty 80×24 · WT) [승인 필요: 사용자 화면].
+8. Tweak 실행 제한 행 (§6) — `docs/tui-spec.md` §14 (승인 2026-12-17) 의 구현 순서대로. cli-harness-implementer (`installer/tweak.mjs`), `oxy-tui` 는 바꾸지 않음. 자동 검증: 단위 + `bash tests/installer-sandbox.sh` (줄 입력 번호를 먼저 고쳐 같은 커밋). 실측: `.claude/skills/oxygen-tui/references/verification.md` 의 캡처 (mintty 80×24 · WT) [승인 필요: 사용자 화면].
 9. `background` 의 `service` · `timeout` 인자 (D3) — skill-evaluator. before / after 측정 (P · N · G), 서비스 명령에 `service: true` 를 쓰는지 · 유한 작업에 쓰지 않는지 [승인 필요: 과금 LLM, 요청 수 · 토큰을 미리 알림].
 10. LLM · MCP 값 (§5, D6 · D7) — cli-harness-implementer. 확인: 단위 (`render-config` 가 `httpIdleTimeoutMs` 를 씀, `dbhubToml` 이 `query_timeout` 을, `mcp.json` 이 `timeout` 을 씀, 안쪽 < 바깥쪽) + `bash tests/installer-sandbox.sh`. 실측: E2E DB(`tests/e2e-db-setup.mjs`)에서 긴 조회가 `query_timeout` 에 끊김 (Q4).
+11. 비대화형 작업 대기 (§5, D14) — cli-harness-implementer (`agent/extensions/oxy-jobs/index.ts:363` 과 머리 주석 `:13`, `docs/guide.md:315` 의 `기본 30분`). 대기 기본은 `sweep.ts` 의 subagent 한도(`agentMaxMs`: `OXY_SUBAGENT_MAX_MS`, 없으면 `OXY_SUBAGENT_MAX_MINUTES` 분, 기본 60)와 같은 값에서 한 곳으로 구해 + 5분, `OXY_JOBS_WAIT_MS` 가 있으면 그 값. 단계 8 과 파일이 겹치지 않아 따로 둔다: 6b · 7b 가 `index.ts` 를 고치는 동안에는 넘기지 않는다. 자동 검증: 단위 (새 시험: 기본 65분 · `OXY_SUBAGENT_MAX_MINUTES=120` 이면 125분 · `OXY_JOBS_WAIT_MS` 가 먼저 · 대기 > subagent 한도 — 고치기 전 30분이라 실패) + `docs/dev-process.md` §6 의 `agent/extensions/**` 줄 (E2E · 타입 · 계약) + 위생. 화면 변화 없음, 승인 지점 없음.
 
 완료 조건: 모든 단계 + 마무리 실측 — 대화형 pi + mock 에서 background 작업과 subagent 를 띄운 채 창을 닫고 (Q7) 새 세션을 열어 남은 프로세스 0개 · 회수 알림 한 줄 [승인 필요: 사용자 화면], 설치본 반영은 따로 [승인 필요: 실제 설치본].
 
@@ -202,6 +207,9 @@ pi 가 띄운 셸 · subagent · 그 자식들이 pi 보다 오래 남거나(누
 - D11 비 Windows 중지 (F18) — (a) 범위 밖, 지금대로 (b) 프로세스 그룹으로 띄워 그룹 전체를 끝냄.
   권장 (a): 대상 환경이 아니고 시험은 Windows 에서 돈다.
 - 범위 밖 확인: Windows Job Object 를 쓰지 않는 것 (§9) 을 사용자가 확인한다. 확인함 (2026-12-16).
+- D14 비대화형 작업 대기 (`OXY_JOBS_WAIT_MS`, 사용자 2026-12-17, 머리의 결정된 사항) — 정함 (a) "대기를 65분으로 늘림 (Recommended)": 기본을 subagent 총 시간 한도 + 5분으로 (기본 60분이면 65분, Tweak `subagent 실행 시간 제한` 을 따라감), `OXY_JOBS_WAIT_MS` 를 직접 주면 그 값.
+  이유: 지금 기본 30분은 subagent 한도 60분보다 짧아, `pi -p` 가 subagent 를 기다리다 먼저 포기한다 (원칙 3 이 거꾸로). 구현은 단계 11.
+  알려진 한계 (기록, 고르지 않은 것 아님): 대기는 남은 작업 전체에 하나다. bash 작업(서버 등, 총 시간 한도 없음 D3)만 남아도 65분을 기다린다 (지금 30분). subagent 한도는 슬롯 대기 뒤부터 세므로 슬롯을 5분 넘게 기다린 subagent 는 대기보다 늦게 끝날 수 있다.
 
 ## 11. 정할 것
 
