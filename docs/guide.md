@@ -153,7 +153,7 @@ bash scripts/verify.sh            # 오프라인 자가진단 (PASS/WARN/FAIL)
 | 브라우저 | agent-browser 가 사용할 브라우저 (agent-browser 를 반입한 경우만) |
 | 확장 기능 | 위험 명령 차단 · 작업 기록 · 백그라운드 작업 등 extension 켜기/끄기 |
 | 스킬 | 설치된 구성요소의 skill 켜기/끄기 |
-| 실행 제한 | 출력 최대 길이, 반복 호출 허용 횟수, 세션 자동 전환 기준, 백그라운드 작업 동시 실행 수 — 값 하나씩 (subagent 동시 요청 수는 LLM 연결의 편집에서) |
+| 실행 제한 | 명령 출력 최대 길이, 명령 실행 시간 제한(초), 파일 읽기 최대 길이, 반복 호출 허용 횟수, 세션 자동 전환 기준, 백그라운드 작업 동시 실행 수, subagent 실행 시간 제한(분), 작업 기록 보관 개수 — 값 하나씩 (subagent 동시 요청 수는 LLM 연결의 편집에서, 알림 · 로그 상한 · 점검 간격은 `agent/oxy.env` 에서) |
 | PATH·바로가기 | PATH · Windows Terminal 프로필 · 바탕화면 바로가기 등록/해제 |
 | 상태 점검 | verify 실행 (결과는 터미널에 남는다) |
 
@@ -311,8 +311,8 @@ LLM 요약(compaction)에 기대지 않고, **작업 기록 파일**로 컨텍�
 - **vLLM 혼잡 감지** (선택): `OXY_VLLM_METRICS=on` 이면 subagent 를 시작하기 전에 vLLM `/metrics` 의 대기 요청 수와 KV 캐시 사용률
   (`OXY_VLLM_KV_LIMIT`, 기본 0.9)을 보고 잠시 기다린다. 지표 이름은 vLLM 버전에 따라 다를 수 있어 사내 서버에서 확인 후 켠다.
 - **가시성**: 입력창 위 작업 패널(`⏳ job-3 bash  npm test  1m12s  마지막 출력`), 상태줄(`jobs 2 · agents 1/2`),
-  `/jobs` (로그 보기 · psmux 안이면 옆 pane, Windows Terminal 이면 옆 창에 `tail -f` 로 로그 열기 · 중지). 로그는 `agent/jobs/run-<pid>-<시작 시각>/logs/` (끝난 실행은 최근 20개 보관).
-- **비대화형(`-p`)**: 대화가 끝나기 전에 남은 작업을 기다렸다가 결과를 모아 넘기고 이어서 진행한다 (`OXY_JOBS_WAIT_MS`, 기본 30분).
+  `/jobs` (로그 보기 · psmux 안이면 옆 pane, Windows Terminal 이면 옆 창에 로그 열기 · 중지). 실행 중인 작업에 연 pane 은 작업이 끝나면 끝남 안내 뒤 10초 있다가 함께 닫힌다. 한참 출력이 없는 작업은 Job Monitor 에 `stuck?` 이 경고색으로 붙는다. 로그는 `agent/jobs/run-<pid>-<시작 시각>/logs/` (끝난 실행은 최근 20개 보관).
+- **비대화형(`-p`)**: 대화가 끝나기 전에 남은 작업을 기다렸다가 결과를 모아 넘기고 이어서 진행한다 (`OXY_JOBS_WAIT_MS`, 기본은 subagent 시간 제한 + 5분, 곧 65분).
 - pi 를 종료하거나 작업을 멈추면 프로세스 트리째 정리한다. Git Bash(MSYS)가 띄운 손자 프로세스는 Windows 부모 관계가 끊겨 `taskkill /T` 로 남으므로,
   bash 작업은 시작할 때 적어 둔 MSYS 프로세스 그룹을, subagent 는 자식 pi 트리 안의 MSYS 프로세스 그룹(`ps -W`)을 먼저 끝낸다. 자가진단이 남은 subagent 프로세스를 찾아 알린다.
 - 켜기/끄기·혼잡 감지·동시 실행 수는 Tweak 의 확장 기능 · 실행 제한에서 변경한다 (`OXY_JOBS=off` 로 끔).

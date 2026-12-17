@@ -18,6 +18,7 @@ import { CATALOG, GROUPS, OPTIONAL, enabledSkills, hasComponent, isInstalled, pa
 import { DB_TYPES, ID_RE, loadConnections, probeConnection, saveConnections, secretKey } from "./connections.mjs";
 import { deleteSecret, getSecret, hasSecret, setSecret } from "./secrets.mjs";
 import { closestThinking, fixPointers } from "./llm-edit.mjs";
+import { LIMITS, LIMITS_HUB_DETAIL, limitContext, limitInfo, limitSaved, limitValue, validateLimit } from "./limits.mjs";
 import {
   ID_RE as LLM_ID_RE, LLM_KINDS, checkToolCall, connectionUsers, findConnection, listModels, loadLlm, saveLlm, secretKey as llmSecretKey, thinkingChoices,
 } from "../scripts/llm-connections.mjs";
@@ -280,18 +281,6 @@ async function extensionMenu() {
 }
 
 // ------------------------------------------------------------------ 실행 제한
-const LIMITS = [
-  // why: 이 값이 하는 일 한 문장 (포커스했을 때의 설명 · 입력 화면의 맥락)
-  { key: "OXY_TOOL_OUTPUT_MAX_CHARS", label: "명령 출력 최대 길이", def: 12000, fmt: (v) => `${v}자`, tech: "bash, grep, find", why: "명령 출력이 이 길이를 넘으면 줄여서 전달합니다." },
-  { key: "OXY_READ_MAX_CHARS", label: "파일 읽기 최대 길이", def: 40000, fmt: (v) => `${v}자`, tech: "read", why: "파일을 읽을 때 한 번에 전달하는 최대 길이입니다." },
-  { key: "OXY_REPEAT_LIMIT", label: "반복 호출 허용 횟수", def: 3, fmt: (v) => `${v}회`, why: "같은 호출이 이 횟수에 이르면 차단합니다." },
-  { key: "OXY_FLOW_ROLLOVER_PCT", label: "세션 자동 전환 기준", def: 50, fmt: (v) => `컨텍스트 ${v}%`, why: "컨텍스트 사용률이 이 값 이상이면 새 세션에서 이어서 처리합니다." },
-  { key: "OXY_JOBS_MAX_CONCURRENT", label: "백그라운드 작업 동시 실행 수", def: 4, fmt: (v) => `${v}개`, tech: "bash", why: "동시에 실행할 백그라운드 명령의 수입니다." },
-  // docs/flow-rollback-spec.md D10 · O6 (사용자 확인 2026-11-14): oxy-flow 의 flowKeep 이 1~100 만 받는다
-  { key: "OXY_FLOW_KEEP", label: "작업 기록 보관 개수", def: 10, max: 100, fmt: (v) => `${v}개`, tech: "oxy-flow",
-    why: "끝난 작업 기록(Completed Flow)을 이 개수까지 보관하고, 넘으면 오래된 것부터 정리합니다." },
-];
-const limitValue = (env, l) => (env[l.key] ? `${l.fmt(env[l.key])} (기본값 ${l.def})` : `${l.fmt(l.def)} (기본값)`);
 
 /** 실행 제한: 목록에서 하나를 선택해 그 값만 변경하고 바로 저장 */
 async function limitsMenu() {
@@ -301,20 +290,17 @@ async function limitsMenu() {
     setPath("실행 제한");
     const { text, env } = readEnv();
     const k = await ui.select("변경할 값을 선택하세요", [
-      ...LIMITS.map((l) => ({ label: l.label, value: l.key, hint: limitValue(env, l),
-        detail: l.why ?? "", info: [l.tech ? ["적용 대상", l.tech] : null, ["설정 변수", l.key]].filter(Boolean) })),
+      ...LIMITS.map((l) => ({ label: l.label, value: l.key, hint: limitValue(env, l), detail: l.why, info: limitInfo(l, env) })),
       { label: "← 이전", value: "__back", lineOnly: true },
     ], { initial: last, message: msg });
     msg = "";
     if (k === BACK || k === "__back") return "";
     last = LIMITS.findIndex((x) => x.key === k);
     const l = LIMITS[last];
-    const v = await ui.input(l.label, { initial: String(env[l.key] || l.def), enter: "저장", note: `기본값은 ${l.def}입니다.${l.why ? ` ${l.why}` : ""}`,
-      validate: (s) => (/^\d+$/.test(s) && Number(s) > 0 && (!l.max || Number(s) <= l.max) ? null
-        : l.max ? `1 이상 ${l.max} 이하의 정수를 입력하세요` : "1 이상의 정수를 입력하세요") });
+    const v = await ui.input(l.label, { initial: String(env[l.key] || l.def), enter: "저장", note: limitContext(l), validate: (s) => validateLimit(l, s, env) });
     if (v === BACK) continue;
     writeFileSync(ENV_FILE, mergeEnv(text, { [l.key]: v }));
-    msg = saved(`저장했습니다: ${l.label} = ${l.fmt(v)}${Number(v) === l.def ? " (기본값)" : ""}`);
+    msg = saved(limitSaved(l, v));
   }
 }
 
@@ -883,7 +869,7 @@ function hubRows() {
       detail: "에이전트가 사용할 스킬을 켜거나 끕니다.",
       info: [["사용 중", `${skills.length - skillsOff.length}개`], ["꺼짐", skillsOff.join(", ") || "없음"]] },
     { label: "실행 제한", value: "limits", hint: `출력 ${Number(limit("OXY_TOOL_OUTPUT_MAX_CHARS")).toLocaleString("en-US")}자 · 백그라운드 작업 ${limit("OXY_JOBS_MAX_CONCURRENT")}개`,
-      detail: "출력 길이, 반복 호출 횟수, 동시 실행 수의 제한 값을 변경합니다.",
+      detail: LIMITS_HUB_DETAIL,
       info: LIMITS.map((l) => [l.label, l.fmt(Number(limit(l.key)).toLocaleString("en-US"))]) },
     { label: "PATH·바로가기", value: "integrations", gap: true, hint: terminalHint,
       detail: "PATH 등록, 프로필, 바로가기와 터미널 셸, 멀티플렉서를 관리합니다.",

@@ -709,3 +709,101 @@ test("연결 저장: dbhub.toml 의 query_timeout 이 mcp.json 의 timeout 보�
     assert.ok(inner + 5 < outer, `${inner} + 5 < ${outer}`);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+// ---------------------------------------------------------------- Tweak 실행 제한 (docs/tui-spec.md §14)
+const EXT_DIR = join(import.meta.dirname, "..", "agent", "extensions");
+/** extension 소스에서 envInt("<변수>", <기본>) 의 기본값 */
+const envIntDefault = (file, key) => Number(readFileSync(join(EXT_DIR, file), "utf8").match(new RegExp(`envInt\\("${key}",\\s*(\\d+)\\)`))?.[1]);
+
+test("실행 제한: 행 순서와 설정 변수 (줄 입력 번호가 이 순서에 기댄다)", async () => {
+  const { LIMITS } = await import("../installer/limits.mjs");
+  assert.deepEqual(LIMITS.map((l) => [l.label, l.key]), [
+    ["명령 출력 최대 길이", "OXY_TOOL_OUTPUT_MAX_CHARS"], ["명령 실행 시간 제한", "OXY_BASH_TIMEOUT"], ["파일 읽기 최대 길이", "OXY_READ_MAX_CHARS"],
+    ["반복 호출 허용 횟수", "OXY_REPEAT_LIMIT"], ["세션 자동 전환 기준", "OXY_FLOW_ROLLOVER_PCT"], ["백그라운드 작업 동시 실행 수", "OXY_JOBS_MAX_CONCURRENT"],
+    ["subagent 실행 시간 제한", "OXY_SUBAGENT_MAX_MINUTES"], ["작업 기록 보관 개수", "OXY_FLOW_KEEP"],
+  ]);
+});
+
+test("실행 제한: 기본값이 extension 이 쓰는 기본값과 같다", async () => {
+  const { LIMITS } = await import("../installer/limits.mjs");
+  const src = {
+    OXY_TOOL_OUTPUT_MAX_CHARS: ["oxy-context-budget.ts"], OXY_READ_MAX_CHARS: ["oxy-context-budget.ts"], OXY_REPEAT_LIMIT: ["oxy-loop-guard.ts"],
+    OXY_FLOW_ROLLOVER_PCT: ["oxy-flow/index.ts"], OXY_JOBS_MAX_CONCURRENT: ["oxy-jobs/index.ts"], OXY_SUBAGENT_MAX_MINUTES: ["oxy-jobs/sweep.ts"],
+  };
+  for (const l of LIMITS) {
+    if (src[l.key]) assert.equal(l.def, envIntDefault(src[l.key][0], l.key), l.key);
+  }
+  const bash = readFileSync(join(EXT_DIR, "oxy-bash-timeout.ts"), "utf8");
+  assert.equal(LIMITS.find((l) => l.key === "OXY_BASH_TIMEOUT").def, Number(bash.match(/DEFAULT_SECONDS = (\d+)/)[1]));
+  const { BASH_TIMEOUT_CAP } = await import("../installer/limits.mjs");
+  assert.equal(BASH_TIMEOUT_CAP, Number(bash.match(/MAX_SECONDS = (\d+)/)[1]));
+  assert.equal(LIMITS.find((l) => l.key === "OXY_FLOW_KEEP").def, Number(readFileSync(join(EXT_DIR, "oxy-flow", "store.ts"), "utf8").match(/FLOW_KEEP_DEFAULT = (\d+)/)[1]));
+});
+
+test("실행 제한: 명령 실행 시간 제한은 1~600 (0 · 601 거절, 600 통과), OXY_BASH_TIMEOUT_MAX 가 있으면 그 값이 상한", async () => {
+  const { LIMITS, validateLimit } = await import("../installer/limits.mjs");
+  const row = LIMITS.find((l) => l.key === "OXY_BASH_TIMEOUT");
+  const msg = "1 이상 600 이하의 정수를 입력하세요";
+  assert.equal(validateLimit(row, "0", {}), msg);
+  assert.equal(validateLimit(row, "601", {}), msg);
+  assert.equal(validateLimit(row, "abc", {}), msg);
+  assert.equal(validateLimit(row, "600", {}), null);
+  assert.equal(validateLimit(row, "1", {}), null);
+  assert.equal(validateLimit(row, "301", { OXY_BASH_TIMEOUT_MAX: "300" }), "1 이상 300 이하의 정수를 입력하세요");
+  assert.equal(validateLimit(row, "300", { OXY_BASH_TIMEOUT_MAX: "300" }), null);
+  assert.equal(validateLimit(row, "601", { OXY_BASH_TIMEOUT_MAX: "0" }), msg, "0 · 숫자가 아닌 상한은 extension 처럼 기본 600");
+});
+
+test("실행 제한: subagent 실행 시간 제한은 1~1440, 상한 없는 행은 1 이상", async () => {
+  const { LIMITS, validateLimit } = await import("../installer/limits.mjs");
+  const sub = LIMITS.find((l) => l.key === "OXY_SUBAGENT_MAX_MINUTES");
+  const msg = "1 이상 1440 이하의 정수를 입력하세요";
+  assert.equal(validateLimit(sub, "0", {}), msg);
+  assert.equal(validateLimit(sub, "1441", {}), msg);
+  assert.equal(validateLimit(sub, "1440", {}), null);
+  const out = LIMITS.find((l) => l.key === "OXY_TOOL_OUTPUT_MAX_CHARS");
+  assert.equal(validateLimit(out, "0", {}), "1 이상의 정수를 입력하세요");
+  assert.equal(validateLimit(out, "99999999", {}), null);
+  const keep = LIMITS.find((l) => l.key === "OXY_FLOW_KEEP");
+  assert.equal(validateLimit(keep, "101", {}), "1 이상 100 이하의 정수를 입력하세요");
+});
+
+test("실행 제한: 값 열은 저장한 값 · 기본값 · 상한을 보인다", async () => {
+  const { LIMITS, limitValue } = await import("../installer/limits.mjs");
+  const bash = LIMITS.find((l) => l.key === "OXY_BASH_TIMEOUT");
+  const sub = LIMITS.find((l) => l.key === "OXY_SUBAGENT_MAX_MINUTES");
+  assert.equal(limitValue({}, bash), "120초 (기본값)");
+  assert.equal(limitValue({ OXY_BASH_TIMEOUT: "300" }, bash), "300초 (기본값 120)");
+  assert.equal(limitValue({ OXY_BASH_TIMEOUT: "900" }, bash), "600초 (상한)", "oxy.env 를 직접 고쳐 상한을 넘긴 값은 실제로 걸리는 값");
+  assert.equal(limitValue({ OXY_BASH_TIMEOUT: "900", OXY_BASH_TIMEOUT_MAX: "1000" }, bash), "900초 (기본값 120)");
+  assert.equal(limitValue({}, sub), "60분 (기본값)");
+  assert.equal(limitValue({ OXY_SUBAGENT_MAX_MINUTES: "90" }, sub), "90분 (기본값 60)");
+});
+
+test("실행 제한: 입력 화면 맥락은 모든 행에서 두 줄 (단위 붙은 기본값 + 설명)", async () => {
+  const { LIMITS, limitContext } = await import("../installer/limits.mjs");
+  assert.deepEqual(LIMITS.map((l) => limitContext(l)[0]), [
+    "기본값은 12000자입니다.", "기본값은 120초입니다.", "기본값은 40000자입니다.", "기본값은 3회입니다.",
+    "기본값은 컨텍스트 50%입니다.", "기본값은 4개입니다.", "기본값은 60분입니다.", "기본값은 10개입니다.",
+  ]);
+  for (const l of LIMITS) assert.equal(limitContext(l).length, 2, l.label);
+  const second = (key) => limitContext(LIMITS.find((l) => l.key === key))[1];
+  assert.equal(second("OXY_BASH_TIMEOUT"), "에이전트가 시간을 정하지 않은 명령은 이 시간이 지나면 중단합니다.");
+  assert.equal(second("OXY_SUBAGENT_MAX_MINUTES"), "subagent가 이 시간 안에 끝나지 않으면 중단합니다.");
+});
+
+test("실행 제한: 새 행의 관련 정보 · 결과 줄 · 문구 폭 (74칸 이내)", async () => {
+  const { LIMITS, limitInfo, limitSaved, limitContext, limitValue, LIMITS_HUB_DETAIL } = await import("../installer/limits.mjs");
+  const bash = LIMITS.find((l) => l.key === "OXY_BASH_TIMEOUT");
+  const sub = LIMITS.find((l) => l.key === "OXY_SUBAGENT_MAX_MINUTES");
+  assert.deepEqual(limitInfo(bash, {}), [["적용 대상", "bash"], ["최대", "600초"], ["설정 변수", "OXY_BASH_TIMEOUT"]]);
+  assert.deepEqual(limitInfo(bash, { OXY_BASH_TIMEOUT_MAX: "300" }), [["적용 대상", "bash"], ["최대", "300초"], ["설정 변수", "OXY_BASH_TIMEOUT"]]);
+  assert.deepEqual(limitInfo(sub, {}), [["적용 대상", "oxy-jobs"], ["설정 변수", "OXY_SUBAGENT_MAX_MINUTES"]]);
+  assert.equal(limitSaved(bash, "300"), "저장했습니다: 명령 실행 시간 제한 = 300초");
+  assert.equal(limitSaved(bash, "120"), "저장했습니다: 명령 실행 시간 제한 = 120초 (기본값)");
+  assert.equal(LIMITS_HUB_DETAIL, "출력 길이, 반복 호출 횟수, 동시 실행 수, 실행 시간의 제한을 변경합니다.");
+  const lines = [LIMITS_HUB_DETAIL, ...LIMITS.flatMap((l) => [...limitContext(l), limitValue({}, l), limitSaved(l, "7")])];
+  const keepWhy = LIMITS.find((l) => l.key === "OXY_FLOW_KEEP").why;   // 87칸: 입력 화면에서 줄바꿈되는 기존 문구 (docs/tui-spec.md §14 D3)
+  for (const s of lines) if (s !== keepWhy) assert.ok(displayWidth(s) <= 74, `${displayWidth(s)}칸: ${s}`);
+  assert.equal(Math.max(...LIMITS.map((l) => displayWidth(l.label))), displayWidth("백그라운드 작업 동시 실행 수"), "레이블 열의 폭은 그대로");
+});
