@@ -58,7 +58,7 @@
           {
             "type": "command",
             "command": "bash \"$CLAUDE_PROJECT_DIR\"/.salvia/scripts/salvia-hook.sh Stop",
-            "timeout": 30
+            "timeout": 40
           }
         ]
       }
