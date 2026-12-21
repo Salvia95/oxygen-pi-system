@@ -40,7 +40,7 @@ e2e:
 
 # extension 단위 테스트
 unit:
-    ./runtime/node/node.exe --experimental-strip-types --no-warnings --test tests/unit-extensions.test.ts tests/unit-tui.test.mjs tests/unit-upgrade.test.mjs
+    ./runtime/node/node.exe --experimental-strip-types --no-warnings --test tests/unit-extensions.test.ts tests/unit-tui.test.mjs tests/unit-upgrade.test.mjs tests/unit-verify-vcrt.test.mjs
 
 # extension 타입 검사: 번들 pi 의 .d.ts 에 맞춰 agent/extensions 를 본다 (typescript 는 `just fetch --dev` 로 받는다)
 typecheck:

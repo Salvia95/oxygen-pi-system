@@ -94,6 +94,8 @@ Oxygen Pi System을 사용할 PC
 >
 > `Oracle SQLcl` 등 추가 의존성이 필요한 항목은 설치 전 필수 구성요소를 확인하여 주시기 바랍니다.
 >
+> 선택 도구 `ast-grep`, `hurl`, `obscura`는 [Microsoft Visual C++ 2015-2022 재배포 패키지(x64)](https://aka.ms/vs/17/release/vc_redist.x64.exe)가 필요합니다. 이미 설치되어 있는 PC가 많으며, 없으면 `verify`가 도구 이름과 함께 알려 줍니다. 인터넷이 없는 PC에서는 인터넷 PC에서 내려받아 옮긴 뒤 설치해야 하며, 이 패키지의 설치에는 관리자 권한이 필요합니다(Oxygen Pi System 자체의 설치에는 필요하지 않습니다).
+>
 > Private vLLM 서버의 경우 `--enable-auto-tool-choice`와 `--tool-call-parser`가 활성화되어 있어야 도구 호출이 동작합니다.
 
 ### 번들 만들기

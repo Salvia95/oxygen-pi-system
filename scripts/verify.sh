@@ -5,6 +5,8 @@
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 # shellcheck disable=SC1091
 source "$OXY_HOME/env.sh"
+# shellcheck source=vcrt.sh
+source "$OXY_HOME/scripts/vcrt.sh"
 
 CHECK_LLM=1
 [[ "${1:-}" == "--no-llm" ]] && CHECK_LLM=0
@@ -64,7 +66,11 @@ tool "jq"            jq --version
 # 선택: 반입하지 않았으면 WARN (해당 skill 사용 불가)
 opt_tool() { # <label> <bin/파일> <skill> <cmd...>
   local label="$1" file="$2" skill="$3"; shift 3
-  if [[ -f "$OXY_HOME/$file" ]]; then tool "$label" "$@"
+  local miss
+  if [[ -f "$OXY_HOME/$file" ]]; then
+    miss=$(vcrt_missing "$label")
+    if [[ -n "$miss" ]]; then fail "$label: VC++ 런타임 없음 ($miss) → Microsoft Visual C++ 2015-2022 재배포 패키지(x64) 설치 필요"
+    else tool "$label" "$@"; fi
   else wrn "$label: 선택 구성요소 미포함 ($skill 사용 불가 · 인터넷 PC 에서 fetch 로 받아 다시 번들링)"; fi
 }
 opt_tool "just"          bin/just.exe          project-task-running just --version

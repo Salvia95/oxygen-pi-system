@@ -61,7 +61,7 @@ export function commandOf(check, tools) {
   const node = "./runtime/node/node.exe";
   switch (check) {
     case "hygiene": return { cmd: `bash tests/repo-hygiene.sh && ${node} tests/board-check.mjs`, line: /진행판 검사 통과.*|저장소 위생 검사 통과|FAIL .*/ };
-    case "unit": return { cmd: `${node} --experimental-strip-types --no-warnings --test tests/unit-extensions.test.ts tests/unit-tui.test.mjs tests/unit-upgrade.test.mjs`, line: /^# (pass|fail) \d+/ };
+    case "unit": return { cmd: `${node} --experimental-strip-types --no-warnings --test tests/unit-extensions.test.ts tests/unit-tui.test.mjs tests/unit-upgrade.test.mjs tests/unit-verify-vcrt.test.mjs`, line: /^# (pass|fail) \d+/ };
     case "contract": return { cmd: `${node} --experimental-strip-types --no-warnings tests/upgrade-check/pi-contract.mjs`, line: /pi 계약 검사 .*|FAIL .*/ };
     case "typecheck": return { cmd: `test -f .cache/dev/node_modules/typescript/bin/tsc || { echo "typescript 없음 → just fetch --dev"; exit 1; }; ${node} .cache/dev/node_modules/typescript/bin/tsc -p tests/upgrade-check/tsconfig.json && echo "타입 검사 통과"`, line: /타입 검사 통과|error TS\d+.*|typescript 없음.*/ };
     case "tools": return { cmd: `bash tests/upgrade-check/tools.sh ${tools.join(" ")}`, line: /도구 확인 .*|FAIL .*/ };

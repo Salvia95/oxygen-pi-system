@@ -49,13 +49,13 @@ npm 패키지(pi, dbhub)는 `manifest/<이름>-package-lock.json` 으로 고정�
   - graphin: 아직 Windows 릴리스가 없어 fetch 대상이 아니다. 직접 빌드한 `graphin.exe` 를 `vendor/graphin/` 에 넣으면(의미 검색은 `models/`, `onnxruntime.dll` 도 함께) configure·설치 TUI 가 `agent/mcp.json` 에 `--workspace . --offline` 으로 등록하고 skill 을 켠다. MCP 서버는 pi 를 실행한 폴더를 작업 폴더로 받는다.
 - usql 의 Oracle 드라이버는 순수 Go 라 Oracle Instant Client 가 필요 없다. SQLcl 은 Oracle 전용 기능(`info`, `ddl` 등)이 필요할 때 추가한다.
 
-전제: 폐쇄망 PC에 **Git for Windows** 가 설치되어 있어야 한다. **Java 17 이상**은 SQLcl 을 쓸 때만 필요하다.
+전제: 폐쇄망 PC에 **Git for Windows** 가 설치되어 있어야 한다. **Java 17 이상**은 SQLcl 을 쓸 때만 필요하다. 선택 도구 `ast-grep`, `hurl`, `obscura` 는 **Microsoft Visual C++ 2015-2022 재배포 패키지(x64)** 가 필요하다.
 
 ### 구성요소 원칙
 
 - 저장소에는 바이너리를 넣지 않는다. URL·버전·sha256 만 고정하고, 각 사용자가 공식 배포처에서 직접 받는다.
 - `role=required`: 하네스 동작에 필요한 것. fetch 선택 화면에서 **기본 체크(해제 불가)**, 번들링할 때 없으면 실패한다.
-- `role=optional`: 사용자가 필요한 것만 고른다. 반입하지 않으면 verify 는 WARN 으로 알리고 해당 skill 만 쓸 수 없다.
+- `role=optional`: 사용자가 필요한 것만 고른다. 반입하지 않으면 verify 는 WARN 으로 알리고 해당 skill 만 쓸 수 없다. `ast-grep` · `hurl` · `obscura` 를 설치했는데 VC++ 런타임이 없으면 DLL 이름과 함께 FAIL 로 알린다.
 - 오픈소스가 아닌 라이선스(SQLcl, Chrome for Testing)는 고를 때 약관을 보여 주고 동의를 받는다. 만든 번들은 본인 반입용이다.
 - 다른 런타임에 의존하는 도구(예: agent-browser 의 브라우저)는 설치 TUI 에서 **여러 선택지를 보여 주고, 호환성이 가장 검증된 것에 (추천)** 을 붙인다.
 - 새 바이너리를 추가할 때도 같은 기준을 따른다 (`installer/components.mjs` 의 CATALOG 에 설명·확인 파일 추가).
@@ -111,7 +111,7 @@ zip 을 푼 폴더의 **`install.cmd` 를 더블클릭**하면 설치 TUI 가 �
 - 설치 후 다시 실행하면 **다시 설정 / 상태 점검 / 업데이트 / 제거** 메뉴가 나온다.
   - 업데이트할 때 `agent/oxy.env` 는 유지된다.
   - 제거할 때 `oxy.env` 는 `%APPDATA%\oxygen-pi\oxy.env.bak` 으로 백업된다.
-- 선택 구성요소를 설치하지 않으면 verify 는 FAIL 이 아니라 WARN 으로 표시한다. 나중에 `tweak.cmd` 에서 추가할 수 있다.
+- 선택 구성요소를 설치하지 않으면 verify 는 FAIL 이 아니라 WARN 으로 표시한다(설치한 도구에 VC++ 런타임이 없으면 DLL 이름과 함께 FAIL). 나중에 `tweak.cmd` 에서 추가할 수 있다.
 - 설치 기록은 `%APPDATA%\oxygen-pi\install.json` 에 남는다.
 - 화면은 `bin/oxy-tui.exe` 가 그린다. 진짜 콘솔이 아닌 환경(파이프 입력, winpty 없는 mintty)이거나 `oxy-tui.exe` 가 없으면
   번호를 입력하는 **줄 입력 모드**로 동작한다. 할 수 있는 일은 같다 (`OXY_TUI=line` 으로 강제할 수 있다).
