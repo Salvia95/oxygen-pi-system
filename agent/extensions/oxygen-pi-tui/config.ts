@@ -1,6 +1,7 @@
 // 설정 파일 <agent>/oxygen-pi-tui.json (docs/pi-tui-spec.md §2). 기본으로 켜진다 (D4).
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { writeAtomic } from "../_lib/common.ts";
 import type { GlyphMode } from "./glyphs.ts";
 
 export interface TuiConfig { enabled: boolean; glyphs: GlyphMode }
@@ -23,7 +24,5 @@ export function loadConfig(file: string): TuiConfig {
 
 export function saveConfig(file: string, cfg: TuiConfig): void {
   mkdirSync(dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(cfg, null, 2)}\n`);
-  renameSync(tmp, file);
+  writeAtomic(file, `${JSON.stringify(cfg, null, 2)}\n`);
 }

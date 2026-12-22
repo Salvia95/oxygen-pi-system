@@ -63,18 +63,28 @@ export function textOf(content: unknown): string {
 }
 
 const pause = new Int32Array(new SharedArrayBuffer(4));
+/** renameRetry · writeAtomic 옵션. rename · sleep 은 테스트용 주입 */
+export interface RetryOpts { tries?: number; rename?: (src: string, dst: string) => void; sleep?: (ms: number) => void }
+const sleepMs = (ms: number) => { Atomics.wait(pause, 0, 0, ms); };
+
 /**
- * 임시 파일에 쓰고 이름을 바꿔 파일을 한 번에 교체한다 (읽는 쪽이 반쯤 쓴 내용을 보지 않게).
- * Windows 에서는 다른 프로세스(모니터 pane)가 그 파일을 읽는 순간 이름 바꾸기가 EPERM · EACCES · EBUSY 로 실패한다
- * (모니터가 1초마다 읽는 동안 실측 3번에 1번꼴). 잠깐 쉬며 다시 시도한다: 최대 tries 번, 모두 합쳐 약 1초.
+ * renameSync 를 잠깐 쉬며 다시 시도한다. Windows 에서는 다른 프로세스(모니터 pane · 보안 프로그램)가 파일을 잡고 있으면
+ * 이름 바꾸기가 EPERM · EACCES · EBUSY 로 실패한다 (모니터가 1초마다 읽는 동안 실측 3번에 1번꼴).
+ * 최대 tries 번(기본 20), 모두 합쳐 약 1초. 다른 오류는 바로, 끝까지 실패하면 마지막 오류를 던진다. .mjs 짝: scripts/fs-retry.mjs
  */
-export function writeAtomic(file: string, text: string, tries = 20): void {
-  const tmp = `${file}.${process.pid}.tmp`;
-  writeFileSync(tmp, text);
+export function renameRetry(src: string, dst: string, opts: RetryOpts = {}): void {
+  const { tries = 20, rename = renameSync, sleep = sleepMs } = opts;
   for (let i = 1; ; i++) {
-    try { renameSync(tmp, file); return; } catch (e: any) {
-      if (i >= tries || !["EPERM", "EACCES", "EBUSY"].includes(e?.code)) { rmSync(tmp, { force: true }); throw e; }
-      Atomics.wait(pause, 0, 0, Math.min(5 * i, 100));
+    try { rename(src, dst); return; } catch (e: any) {
+      if (i >= tries || !["EPERM", "EACCES", "EBUSY"].includes(e?.code)) throw e;
+      sleep(Math.min(5 * i, 100));
     }
   }
+}
+
+/** 임시 파일에 쓰고 renameRetry 로 바꿔 파일을 한 번에 교체한다 (읽는 쪽이 반쯤 쓴 내용을 보지 않게). 끝까지 실패하면 임시 파일을 지운다 */
+export function writeAtomic(file: string, text: string, opts: RetryOpts = {}): void {
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, text);
+  try { renameRetry(tmp, file, opts); } catch (e) { rmSync(tmp, { force: true }); throw e; }
 }

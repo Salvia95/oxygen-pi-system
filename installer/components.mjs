@@ -7,9 +7,10 @@
 //   CLI: node installer/components.mjs install <name> <archive> [--root <dir>]
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, createReadStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { cpSync, createReadStream, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { BUSY_CODES, renameRetry } from "../scripts/fs-retry.mjs";
 
 /**
  * manifest/tools.lock.tsv → [{name, version, url, sha256, license, role, required}]
@@ -186,7 +187,7 @@ export const OPTIONAL = {
   },
 };
 
-export const isInstalled = (name, root) => existsSync(join(root, OPTIONAL[name].check));
+export const isInstalled = (name, root) => existsSync(join(root, OPTIONAL[name].check)) && !existsSync(join(root, OPTIONAL[name].installDir, PARTIAL_MARK));
 
 /** fetch-bundle 이 optional/ 에 저장할 파일 이름 (OPTIONAL.archivePattern 과 맞아야 함) */
 export const archiveFileName = (name, version) => `${OPTIONAL[name].zipRoot}-${version}.zip`;
@@ -213,13 +214,117 @@ export async function checkArchive(root, name, archive) {
   return { match: Boolean(entry && entry.sha256 === actual), actual, expected: entry?.sha256, version: entry?.version };
 }
 
-/** 압축 파일을 destRoot 아래 설치 위치로 푼다 (기존 설치는 교체) */
-export function installOptional(name, archive, destRoot) {
+// 큰 폴더는 보안 프로그램이 풀자마자 검사하느라 몇 초 잡고 있을 수 있다. 100번 시도, 쉬는 시간 합쳐 약 9초 (scripts/fs-retry.mjs)
+const MOVE_TRIES = 100;
+// 지우기는 Node 내장 재시도(EBUSY · EPERM · ENOTEMPTY 등)를 쓴다: 10번, 100ms 씩 늘려 가며
+const RM_RETRY = { recursive: true, force: true, maxRetries: 10, retryDelay: 100 };
+
+const LOCK_FIX = "다른 프로그램(보안 프로그램 등)이 파일을 사용하는 중일 수 있습니다. 잠시 뒤 다시 설치하세요";
+/** 설치 TUI 의 explainError 가 why · fix 를 그대로 쓰고, CLI 는 message 를 출력한다 */
+const lockError = (why, cause) => Object.assign(new Error(`${why}: ${LOCK_FIX}`, { cause }), { why, fix: LOCK_FIX });
+const moveError = (title, code, cause) => lockError(`${title} 폴더를 옮기지 못했습니다 (${code})`, cause);
+const finishError = (title, code, cause) => lockError(`${title} 복사를 마무리하지 못했습니다 (${code})`, cause);
+
+/** 복사하는 동안 dest 안에 두는 표식. 있으면 isInstalled 는 거짓이다 (덜 복사된 폴더를 설치된 것으로 보지 않게) */
+export const PARTIAL_MARK = ".oxy-partial";
+
+/**
+ * src 폴더를 dest 로 옮긴다 (dest 는 없어야 한다). 이름 바꾸기가 EPERM · EACCES · EBUSY 로 계속 막히면
+ * 읽기는 허용되는 경우가 많으므로 복사로 대신한다 (원본은 둔다).
+ * 복사 중에는 dest 에 PARTIAL_MARK 를 두고 끝난 뒤에만 지우며, 설치 확인 파일(checkRel)은 맨 마지막에
+ * `<확인 파일>.oxy-part` 로 복사한 뒤 이름을 바꿔 제자리에 놓는다 (복사 도중 끊겨도 확인 파일 이름의 반쪽 파일이 생기지 않게).
+ * 확인 파일만 보는 곳(verify.sh · env.sh · hasComponent)도 덜 복사된 폴더를 설치된 것으로 보지 않게 하려는 것이다.
+ * 잠금 오류로 막히면 안내 오류(why · fix)를, 그 밖의 오류는 그대로 던진다.
+ * opts: { checkRel(dest 기준 확인 파일), tries, rename(src→dest), renamePart(.oxy-part→확인 파일), sleep, cp, rm } — 뒤의 다섯은 테스트용 주입
+ */
+export function moveDir(src, dest, title, opts = {}) {
+  const { checkRel, cp = cpSync, rm = rmSync, renamePart } = opts;
+  try {
+    renameRetry(src, dest, { tries: MOVE_TRIES, ...opts });
+    return;
+  } catch (e) {
+    if (!BUSY_CODES.includes(e?.code)) throw e;
+  }
+  const mark = join(dest, PARTIAL_MARK);
+  const discard = () => {
+    // 확인 파일을 먼저 지운다. 폴더째 지우기가 막혀도 확인 파일만 보는 곳이 설치된 것으로 보지 않는다
+    if (checkRel) { for (const p of [join(dest, checkRel), `${join(dest, checkRel)}.oxy-part`]) { try { rmSync(p, RM_RETRY); } catch { /* 표식이 막는다 */ } } }
+    try { rmSync(dest, RM_RETRY); } catch { /* 표식이 막는다 */ }
+  };
+  try {
+    mkdirSync(dest, { recursive: true });
+    writeFileSync(mark, "");
+    const last = checkRel ? join(src, checkRel) : null;
+    cp(src, dest, { recursive: true, ...(last ? { filter: (p) => p !== last } : {}) });
+    if (last && existsSync(last)) {
+      const final = join(dest, checkRel);
+      mkdirSync(dirname(final), { recursive: true });
+      cp(last, `${final}.oxy-part`);
+      renameRetry(`${final}.oxy-part`, final, { tries: MOVE_TRIES, sleep: opts.sleep, rename: renamePart });
+    }
+  } catch (e) {
+    discard();
+    throw BUSY_CODES.includes(e?.code) ? moveError(title, e.code, e) : e;
+  }
+  try { rm(mark, RM_RETRY); } catch (e) {
+    discard();
+    throw BUSY_CODES.includes(e?.code) ? finishError(title, e.code, e) : e;
+  }
+}
+
+/** destRoot 와 옛 설치 옆에 이전 실행이 남긴 임시 폴더를 지운다 (실패해도 넘어간다) */
+function sweepStale(dir, prefix) {
+  let names = [];
+  try { names = readdirSync(dir); } catch { return; }
+  for (const n of names) {
+    if (n.startsWith(prefix)) { try { rmSync(join(dir, n), RM_RETRY); } catch { /* 다음 실행에서 */ } }
+  }
+}
+
+/** dir 이 온전한 설치인지: 확인 파일이 있고 복사 표식이 없다 */
+const isCompleteDir = (name, dir) => existsSync(join(dir, relative(OPTIONAL[name].installDir, OPTIONAL[name].check))) && !existsSync(join(dir, PARTIAL_MARK));
+
+/** 확인 파일(과 .oxy-part)을 먼저 지우고 폴더를 지운다. 폴더째 지우기가 중간에 멈춰도 확인 파일만 남지 않게 한다 */
+function removeInstallDir(name, dir) {
+  const check = join(dir, relative(OPTIONAL[name].installDir, OPTIONAL[name].check));
+  for (const p of [check, `${check}.oxy-part`]) { try { rmSync(p, RM_RETRY); } catch { /* 표식이 막는다 */ } }
+  rmSync(dir, RM_RETRY);
+}
+
+/**
+ * 이전 실행이 치워 둔 옛 설치(<dest>.oxy-old-*)를 정리한다.
+ *  - dest 가 온전한 설치면 옛 설치는 필요 없으니 지운다.
+ *  - dest 에 복사 표식이 있거나(복사 도중 끊김) dest 가 없으면(옮기는 도중 끊김 · 되돌리기 실패) 온전한 옛 설치 하나를 dest 로 돌려놓는다.
+ *    온전한 것이 여럿이면 가장 최근 것 (폴더 이름 바꾸기는 수정 시각을 바꾸지 않아 동점 가르기로만 쓴다). 표식 있는 dest 는 먼저 지운다.
+ *    온전한 옛 설치가 없거나 하나라도 실패하면 아무것도 지우지 않는다.
+ *  - 표식 없는 불완전한 dest 는 건드리지 않는다.
+ */
+function settleAside(name, destRoot, dest, opts) {
+  const dir = dirname(dest), prefix = `${basename(dest)}.oxy-old-`;
+  let asides = [];
+  try { asides = readdirSync(dir).filter((n) => n.startsWith(prefix)); } catch { return; }
+  if (!asides.length) return;
+  if (isInstalled(name, destRoot)) { sweepStale(dir, prefix); return; }
+  const present = existsSync(dest);
+  if (present && !existsSync(join(dest, PARTIAL_MARK))) return;
+  const mtime = (n) => { try { return statSync(join(dir, n)).mtimeMs; } catch { return 0; } };
+  const best = asides.filter((n) => isCompleteDir(name, join(dir, n))).sort((x, y) => mtime(y) - mtime(x))[0];
+  if (!best) return;
+  try {
+    if (present) removeInstallDir(name, dest);
+    renameRetry(join(dir, best), dest, { tries: MOVE_TRIES, ...opts });
+  } catch { /* 둘 다 둔다 */ }
+}
+
+/** 압축 파일을 destRoot 아래 설치 위치로 푼다 (기존 설치는 교체). opts: moveDir 에 넘기는 테스트용 주입 */
+export function installOptional(name, archive, destRoot, opts = {}) {
   const c = OPTIONAL[name];
   if (!c) throw new Error(`알 수 없는 선택 구성요소: ${name}`);
   if (!existsSync(archive)) throw new Error(`파일을 찾을 수 없습니다: ${archive}`);
-  const tmp = join(destRoot, `.oxy-tmp-${name}`);
-  rmSync(tmp, { recursive: true, force: true });
+  const dest = join(destRoot, c.installDir);
+  sweepStale(destRoot, `.oxy-tmp-${name}`);
+  settleAside(name, destRoot, dest, opts);
+  const tmp = join(destRoot, `.oxy-tmp-${name}-${process.pid}`);
   mkdirSync(tmp, { recursive: true });
   try {
     // Windows 내장 bsdtar 는 zip 을 풀 수 있다 (추가 도구 불필요)
@@ -228,12 +333,30 @@ export function installOptional(name, archive, destRoot) {
     if (r.status !== 0) throw new Error(`압축을 풀지 못했습니다: ${(r.stderr || "").trim().split("\n")[0]}`);
     const src = join(tmp, c.zipRoot);
     if (!existsSync(src)) throw new Error(`압축 파일 안에 ${c.zipRoot} 폴더가 없습니다. 올바른 ${c.title} 파일인지 확인하세요`);
-    const dest = join(destRoot, c.installDir);
-    rmSync(dest, { recursive: true, force: true });
+    // 엉뚱한 압축 파일이 옛 설치를 밀어내지 않게, 옛 설치를 건드리기 전에 확인 파일이 들어 있는지 본다
+    const checkRel = relative(c.installDir, c.check);
+    if (!existsSync(join(src, checkRel))) throw new Error(`압축 파일 안에 ${c.zipRoot}/${checkRel.replaceAll("\\", "/")} 파일이 없습니다. 올바른 ${c.title} 파일인지 확인하세요`);
     mkdirSync(dirname(dest), { recursive: true });
-    renameSync(src, dest);
+    let aside = null;
+    if (existsSync(dest)) {
+      // 폴더를 파일 하나씩 지우다 멈추면 옛 설치가 반쯤 남는다. 이름을 바꿔 치워 두면 막혀도 옛 설치가 그대로 있다
+      aside = `${dest}.oxy-old-${process.pid}-${Date.now()}`;
+      try { renameRetry(dest, aside, { tries: MOVE_TRIES, ...opts }); } catch (e) {
+        if (!BUSY_CODES.includes(e?.code)) throw e;
+        throw lockError(`기존 ${c.title} 폴더를 치우지 못했습니다 (${e.code})`, e);
+      }
+    }
+    try {
+      moveDir(src, dest, c.title, { checkRel, ...opts });
+    } catch (e) {
+      // 새 설치가 실패하면 치워 둔 옛 설치를 제자리에 돌려놓는다. 못 돌려놓으면 옆에 남아 있다 (dest 가 없으면 다음 실행도 지우지 않는다)
+      if (aside && !existsSync(dest)) { try { renameRetry(aside, dest, { tries: MOVE_TRIES, ...opts }); } catch { /* 옆에 남는다 */ } }
+      throw e;
+    }
+    if (aside) { try { rmSync(aside, RM_RETRY); } catch { /* 다음 실행 처음에 지운다 */ } }
   } finally {
-    rmSync(tmp, { recursive: true, force: true });
+    // 설치가 끝난 뒤의 정리라 실패해도 설치를 실패로 만들지 않는다. 남은 폴더는 다음 실행 처음에 지운다
+    try { rmSync(tmp, RM_RETRY); } catch { /* 다음 실행에서 지운다 */ }
   }
   if (!isInstalled(name, destRoot)) throw new Error(`설치한 뒤에도 ${c.check} 파일을 찾을 수 없습니다`);
 }

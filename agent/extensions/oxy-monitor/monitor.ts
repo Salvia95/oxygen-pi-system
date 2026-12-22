@@ -6,10 +6,10 @@
 //   flow: 프로젝트의 .oxy/flow/flow.json (읽기만). 두 화면 모두 같은 실행 폴더의 live.json 으로 pi 의 지금 상태를 보인다
 // pi 가 끝나면(pid 가 사라지면) 스스로 종료한다.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, watch, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, watch, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { harnessHome } from "../_lib/common.ts";
+import { harnessHome, renameRetry } from "../_lib/common.ts";
 import { type JobsState, findRun, piStillRunning, readState, readSubStates, sendControl, subRunDir } from "../oxy-jobs/state.ts";
 import { flowKeep, projectRoot, readCompleted } from "../oxy-flow/store.ts";
 import type { LiveState } from "./live.ts";
@@ -82,7 +82,7 @@ function sendFlowRequest(req: FlowRequest): number {
     mkdirSync(dir, { recursive: true });
     const tmp = join(dir, `${at}.tmp`);
     writeFileSync(tmp, JSON.stringify({ ...req, at }));
-    renameSync(tmp, join(dir, `${at}.json`));   // 다 쓴 뒤에만 보이게
+    try { renameRetry(tmp, join(dir, `${at}.json`)); } catch (e) { rmSync(tmp, { force: true }); throw e; }   // 다 쓴 뒤에만 보이게
   } catch { /* 못 쓰면 알림만 */ }
   return at;
 }

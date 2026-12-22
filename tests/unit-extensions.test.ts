@@ -1615,6 +1615,49 @@ test("writeAtomic: 다른 프로세스(모니터)가 파일을 계속 읽는 동
   }
 });
 
+test("renameRetry: 이름을 바꾸고, ENOENT 는 기다리지 않고 바로 던진다", async () => {
+  const { mkdtempSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { renameRetry } = await import("../agent/extensions/_lib/common.ts");
+  const dir = mkdtempSync(join(tmpdir(), "oxy-rr-"));
+  try {
+    writeFileSync(join(dir, "a"), "x");
+    renameRetry(join(dir, "a"), join(dir, "b"));
+    assert.equal(readFileSync(join(dir, "b"), "utf8"), "x");
+    const t0 = Date.now();
+    assert.throws(() => renameRetry(join(dir, "none"), join(dir, "c")), { code: "ENOENT" });
+    assert.ok(Date.now() - t0 < 500);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("renameRetry: EPERM 으로 두 번 실패한 뒤 성공하면 세 번째 시도로 끝난다", async () => {
+  const { renameRetry } = await import("../agent/extensions/_lib/common.ts");
+  let calls = 0;
+  renameRetry("a", "b", { rename: () => { if (++calls <= 2) throw Object.assign(new Error("x"), { code: "EPERM" }); }, sleep: () => {} });
+  assert.equal(calls, 3);
+});
+
+test("renameRetry: 계속 EBUSY 이면 tries 번 시도한 뒤 던지고, ENOENT 는 한 번에 던진다", async () => {
+  const { renameRetry } = await import("../agent/extensions/_lib/common.ts");
+  const fail = (code: string, n: { v: number }) => () => { n.v++; throw Object.assign(new Error(code), { code }); };
+  const busy = { v: 0 }, none = { v: 0 };
+  assert.throws(() => renameRetry("a", "b", { tries: 4, rename: fail("EBUSY", busy), sleep: () => {} }), { code: "EBUSY" });
+  assert.equal(busy.v, 4);
+  assert.throws(() => renameRetry("a", "b", { rename: fail("ENOENT", none), sleep: () => {} }), { code: "ENOENT" });
+  assert.equal(none.v, 1);
+});
+
+test("writeAtomic: 끝까지 실패하면 오류를 던지고 임시 파일을 남기지 않는다", async () => {
+  const { mkdtempSync, readdirSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { writeAtomic } = await import("../agent/extensions/_lib/common.ts");
+  const dir = mkdtempSync(join(tmpdir(), "oxy-wa2-"));
+  try {
+    assert.throws(() => writeAtomic(join(dir, "s.json"), "1", { tries: 3, rename: () => { throw Object.assign(new Error("x"), { code: "EPERM" }); }, sleep: () => {} }), { code: "EPERM" });
+    assert.deepEqual(readdirSync(dir), []);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("oxy-flow 걸린 시간: 시작 · 끝 시각 · 되돌림 · todo 에서 바로 done · 항목 · 다시 쓰기 · FLOW.md (flow-view-spec §3)", async () => {
   const { setPlan, updateItem, findItem, itemDuration, renderPlanMarkdown } = await import("../agent/extensions/oxy-flow/plan.ts");
   const S = 1000;

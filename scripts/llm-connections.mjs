@@ -2,8 +2,9 @@
 // 설치 TUI · Tweak · 설정 생성(render-config) · pi extension(oxy-llm) · oxy-jobs · 상태 점검이 같은 코드를 쓴다. 외부 의존성 없음.
 //   agent/llm.json     연결 목록 · 기본 모델 · 작업 수준 (비밀값 없음)
 //   agent/secrets.json API 키 (DPAPI, 키 이름 llm/<연결 id>, installer/secrets.mjs)
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { writeAtomic } from "./fs-retry.mjs";
 
 // ------------------------------------------------------------------ 모델 계열 (OpenAI 호환 종류)
 /**
@@ -138,11 +139,9 @@ export function loadLlm(agentDir) {
   } catch { return null; }
 }
 
-export function saveLlm(agentDir, llm) {
-  const file = join(agentDir, LLM_FILE);
-  const tmp = `${file}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify(llm, null, 2) + "\n");
-  renameSync(tmp, file);
+/** opts: fs-retry 의 renameRetry 옵션 (테스트용 주입, 호출하는 쪽은 넘기지 않는다) */
+export function saveLlm(agentDir, llm, opts) {
+  writeAtomic(join(agentDir, LLM_FILE), JSON.stringify(llm, null, 2) + "\n", opts);
 }
 
 export const findConnection = (llm, id) => llm?.connections.find((c) => c.id === id);

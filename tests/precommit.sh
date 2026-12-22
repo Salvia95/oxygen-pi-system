@@ -36,4 +36,4 @@ node tests/board-check.mjs || exit 1
 TZ=Asia/Seoul node --experimental-strip-types --no-warnings --test \
   --test-skip-pattern='^설치 폴더에서 업데이트 \(tui-spec §13\)' \
   --test-skip-pattern='^oxy-jobs 중지 요청:' \
-  tests/unit-extensions.test.ts tests/unit-tui.test.mjs tests/unit-upgrade.test.mjs tests/unit-verify-vcrt.test.mjs || exit 1
+  tests/unit-extensions.test.ts tests/unit-tui.test.mjs tests/unit-upgrade.test.mjs tests/unit-verify-vcrt.test.mjs tests/unit-fs-retry.test.mjs || exit 1

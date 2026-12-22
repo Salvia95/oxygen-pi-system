@@ -1,8 +1,9 @@
 // oxy-jobs 작업 관리자: 백그라운드 bash 작업과 subagent 를 같은 목록·대기열·로그로 관리한다.
 //   로그는 실행 폴더(agent/jobs/run-<pid>-<시작 시각>/logs/)에 둔다. 상태 파일 형식은 state.ts
 import { type ChildProcess, spawnSync } from "node:child_process";
-import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
+import { renameRetry } from "../_lib/common.ts";
 import { SidePanes } from "./sidepane.ts";
 import { type JobsState, type JobSnapshot, type SuspectS, ReclaimLog, STATE_VERSION, clipResult, lastLine, runDirName } from "./state.ts";
 
@@ -288,7 +289,7 @@ export class JobManager {
         const out = Buffer.concat([Buffer.from(`${logCutNotice(cap)}\n`), kept]);
         writeFileSync(tmp, out);
         closeSync(fd); fd = null;
-        renameSync(tmp, job.logFile);
+        renameRetry(tmp, job.logFile);
         size = out.length;
       } catch {
         size = 0;
