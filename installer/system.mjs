@@ -25,6 +25,8 @@ const COPY_EXCLUDE = [".cache", "dist", ".git", ".oxy-selection", "optional", "a
   "agent/models.json", "agent/auth.json", "agent/models-store.json", "agent/sessions", "agent/skills",
   "agent/usql.yaml", "agent/dbhub.toml", "agent/connections.json", "agent/secrets.json", "agent/llm.json", "agent/mcp.json",
   "agent/mcp.log", "agent/mcp.log.1", "agent/mcp-auth.json", "agent/jobs", "agent/psmux.conf",
+  // 모델이 읽는 글과 그 스냅숏은 installer/prompt-snapshots.mjs 가 파일마다 판단해 놓는다 (복사가 덮어쓰지 않는다)
+  "agent/system.md", "agent/agents.md", "agent/agents", "agent/prompt-snapshots",
   // 화면 프로그램(oxy-tui)의 빌드 산출물과 캡처 도구의 상태 파일 (개발 PC 에만 있다)
   "installer/oxy-tui/target", "tests/tui-capture/.state"];
 

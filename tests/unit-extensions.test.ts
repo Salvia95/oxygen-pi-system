@@ -4,10 +4,18 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { inspect, muxPayloads, splitSegments } from "../agent/extensions/oxy-bash-guard.ts";
 import { clip } from "../agent/extensions/oxy-context-budget.ts";
-import { docsPointer } from "../agent/extensions/oxy-prompt-trim.ts";
+import { docsLine, docsPointer } from "../agent/extensions/oxy-prompt-trim.ts";
 import { pathKey } from "../agent/extensions/_lib/common.ts";
 import { existsSync as existsSyncTop } from "node:fs";
 import { join } from "node:path";
+import * as nfs from "node:fs";
+import { tmpdir as osTmpdir } from "node:os";
+import { pathToFileURL as toFileUrl } from "node:url";
+import {
+  CLI, ROLE_SECTIONS, SKILLS_ENV, applyFacts, cliEnvFor, cliSection, composeLogLines, composeRolePrompt, filterSkills, sectionOf, systemMdActive, toolsSection,
+} from "../agent/extensions/_lib/system-prompt.ts";
+import { childArgs, loadAgents, readSystemMd, type AgentDef } from "../agent/extensions/oxy-jobs/subagent.ts";
+import { customPromptLines } from "./upgrade-check/pi-contract.mjs";
 
 const ids = (cmd: string) => inspect(cmd, process.cwd()).map((f) => `${f.rule.level}:${f.rule.id}`);
 
@@ -1175,6 +1183,84 @@ test("bash-guard: psmux/tmux 로 실행시키는 명령도 검사 (send-keys · 
   assert.deepEqual(ids(`psmux send-keys -t dev 'node' Enter`), []);
   assert.deepEqual(ids(`psmux new-session -d -s web 'npm run dev'`), []);
   assert.deepEqual(ids(`psmux capture-pane -p -t dev -S -200`), []);
+});
+
+test("bash-guard: git 전역 옵션(-C · -c · --git-dir · --work-tree · --no-pager …)이 앞에 붙어도 같은 규칙을 적용 (psmux 안에서도)", () => {
+  const ids = (c: string) => inspect(c, ".").map((f) => `${f.rule.level}:${f.rule.id}`);
+  for (const c of [
+    "git -C /work/repo push origin main", `git -C "my dir" push`, "git -c user.name=a push --force", "git -c core.pager=cat -C x push",
+    "git --git-dir=.git --work-tree=. push", "git --git-dir .git push", "git --no-pager push", "git -P -p push", "git --exec-path=/z push",
+    "FOO=1 sudo /c/Git/bin/git.exe -C d reset --hard", "git -C d rebase main", "git --bare -C d branch -D x",
+  ]) assert.ok(ids(c).includes("ask:git-history"), c);
+  assert.ok(ids("psmux send-keys -t dev 'git -C d push' Enter").includes("ask:git-history"));
+  assert.ok(ids(`psmux -L oxy new-session -d -s w 'git --no-pager -c a=b push'`).includes("ask:git-history"));
+  assert.deepEqual(splitSegments("git -C d -c a=b push && ls"), ["git push", "ls"]);
+  // 새 오탐이 없다: 옵션 값이 push 여도, 읽기 명령이나 --dry-run 은 그대로
+  for (const c of ["git -C push log", "git -c push.default=simple status", "git --no-pager log -5", "git -C d diff", "git -C d push --dry-run", "git -C d push -n", "git -C d status", "git -C d"]) {
+    assert.deepEqual(ids(c), [], c);
+  }
+});
+
+test("bash-guard: gh · glab 의 저장소 옵션이 하위 명령 앞에 와도 쓰기 규칙을 적용", () => {
+  const ids = (c: string) => inspect(c, ".").map((f) => `${f.rule.level}:${f.rule.id}`);
+  for (const c of ["gh pr -R o/r merge 3", "gh -R o/r pr merge 3", "gh issue --repo o/r close 1", "gh release -R=o/r create v1"]) assert.deepEqual(ids(c), ["ask:gh-write"], c);
+  for (const c of ["glab mr -R g/p merge 3", "glab -R g/p mr merge 3", "glab issue --repo g/p close 1", "glab ci -g grp run"]) assert.deepEqual(ids(c), ["ask:glab-write"], c);
+  assert.deepEqual(ids("tmux send-keys 'gh pr -R o/r merge 3' Enter"), ["ask:gh-write"]);
+  for (const c of ["gh pr view -R o/r 3", "gh -R o/r pr list", "glab mr -R g/p list", "glab -R g/p mr view 3"]) assert.deepEqual(ids(c), [], c);
+});
+
+test("bash-guard: OXY_NETWORK=open 이면 패키지 설치는 막지 않고 묻는다 (인터넷이 없다고 하지 않음). 모르는 값 · 없음은 closed", () => {
+  const was = process.env.OXY_NETWORK;
+  const ids = (c: string) => inspect(c, ".").map((f) => `${f.rule.level}:${f.rule.id}`);
+  try {
+    delete process.env.OXY_NETWORK;
+    assert.deepEqual(ids("npm install lodash"), ["deny:offline-install"]);
+    const closed = inspect("pip install x", ".")[0];
+    assert.match(closed.rule.hint, /NO internet access/);
+    for (const v of ["closed", "", "yes", "true", "1", "opne"]) { process.env.OXY_NETWORK = v; assert.deepEqual(ids("npm install lodash"), ["deny:offline-install"], v); }
+    for (const v of ["open", " OPEN ", "Open"]) {
+      process.env.OXY_NETWORK = v;
+      assert.deepEqual(ids("npm install lodash"), ["ask:offline-install"], v);
+      assert.deepEqual(ids("psmux send-keys -t d 'pip install x' Enter"), ["ask:offline-install"]);
+    }
+    const open = inspect("cargo add serde", ".")[0];
+    assert.doesNotMatch(open.rule.hint, /no internet|NO internet|offline/i);
+    assert.match(open.rule.hint, /ask/);
+    assert.deepEqual(ids("rm -rf /"), ["deny:rm-root"], "다른 deny 는 그대로");
+  } finally { if (was === undefined) delete process.env.OXY_NETWORK; else process.env.OXY_NETWORK = was; }
+});
+
+test("bash-guard: git 전역 옵션의 따옴표 값 · 붙여 쓴 값 · 이스케이프도 벗겨 낸다", () => {
+  const ids = (c: string) => inspect(c, ".").map((f) => `${f.rule.level}:${f.rule.id}`);
+  for (const c of [
+    `git -c user.name="A B" push`, "git -Ca push", "git -C../x push", "git -ck=v push", `git -C "a \\"b" push`, "git -c 'a b=c d' -C x push --force",
+    `git --git-dir="a b/.git" push`, "git --work-tree=../w reset --hard",
+  ]) assert.ok(ids(c).includes("ask:git-history"), c);
+  for (const c of [`git -c user.name="A B" status`, "git -Ca log", "git -C../x diff", "git -ck=v status", `git -C "a \\"b" push --dry-run`]) assert.deepEqual(ids(c), [], c);
+});
+
+test("bash-guard: 확인 창에는 벗겨 낸 모양이 아니라 실행하려는 원래 세그먼트를 보인다 (폴더 · 저장소 · 설정 덮어쓰기가 보이게)", () => {
+  const seg = (c: string) => inspect(c, ".").map((f) => f.segment);
+  assert.deepEqual(seg("git -C /other/repo push origin main"), ["git -C /other/repo push origin main"]);
+  assert.deepEqual(seg("FOO=1 sudo git -c remote.origin.url=x push"), ["FOO=1 sudo git -c remote.origin.url=x push"]);
+  assert.deepEqual(seg("gh pr -R other/repo merge 3"), ["gh pr -R other/repo merge 3"]);
+  assert.deepEqual(seg("echo a && git -C d push"), ["git -C d push"]);
+  assert.deepEqual(seg("psmux send-keys -t dev 'git -C d push' Enter"), ["psmux send-keys -t dev 'git -C d push' Enter → git -C d push"]);
+  assert.deepEqual(splitSegments("git -C d push"), ["git push"], "맞춰 보는 모양은 그대로 벗긴다");
+});
+
+test("bash-guard: bash -c · sh -c 안의 명령, npm 의 전역 옵션, env -C 도 같은 규칙으로 검사", () => {
+  const ids = (c: string) => inspect(c, ".").map((f) => `${f.rule.level}:${f.rule.id}`);
+  assert.deepEqual(ids("bash -c 'git push origin main'"), ["ask:git-history"]);
+  assert.deepEqual(ids(`sh -c "npm install lodash"`), ["deny:offline-install"]);
+  assert.deepEqual(ids("/bin/bash -lc 'cd x && git -C y push'"), ["ask:git-history"]);
+  assert.deepEqual(ids("bash -o pipefail -c 'git reset --hard'"), ["ask:git-history"]);
+  assert.deepEqual(ids("sudo bash -c 'bash -c \"git push\"'"), ["ask:git-history"]);
+  assert.deepEqual(ids("psmux send-keys -t d 'sh -c \"git push\"' Enter"), ["ask:git-history"]);
+  for (const c of ["npm -g install x", "npm --global i x", "npm --prefix a install", "npm --prefix=a install", "npm --silent -g add y", "pnpm -C app add z", "yarn --cwd app add z"]) assert.deepEqual(ids(c), ["deny:offline-install"], c);
+  for (const c of ["env -C dir git push", "env -u X -C dir git push origin", "env -C dir FOO=1 git reset --hard", "env --chdir=dir git push"]) assert.deepEqual(ids(c), ["ask:git-history"], c);
+  // 새 오탐이 없다
+  for (const c of ["bash -c 'echo hi'", "bash script.sh", "bash -c 'git status'", "sh -c 'ls | wc -l'", "bash", "npm -g ls", "npm --prefix a run build", "npm -v", "env -C dir ls", "env -C dir git status"]) assert.deepEqual(ids(c), [], c);
 });
 
 test("oxy-monitor: Windows 에서만 pi 와 같은 마우스 켜기 시퀀스를 다시 보낸다", async () => {
@@ -3476,4 +3562,825 @@ test("옆 pane (psmux 실제): 작업이 끝나도 잠시는 남아 끝남 안�
     assert.ok(panes().includes(other) && panes().includes(pi), "다른 pane 은 그대로");
     assert.ok(existsSync(doneMarker(job.logFile)));
   } finally { run(["kill-server"]); }
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// SYSTEM.md 방식 (docs/system-prompt-spec.md §3 · §5 M0 · §7 단계 2): 역할 프롬프트 조립 · 실행할 때의 사실 · 조립된 프롬프트
+// ---------------------------------------------------------------------------------------------------------------------
+
+const REPO = join(import.meta.dirname, "..");
+const TEMPLATE = join(REPO, "agent", "templates", "system-prompt");
+const SYSTEM_MD = nfs.readFileSync(join(TEMPLATE, "SYSTEM.md"), "utf8");
+const PI_DIST = join(REPO, "vendor", "pi", "node_modules", "@earendil-works", "pi-coding-agent", "dist");
+const SIZE_NOW = 12927;                      // 지금 (SYSTEM.md 없이) 본 대화 시스템 프롬프트 (docs/system-prompt-spec.md §5 M0)
+const SIZE_LIMIT = Math.floor(SIZE_NOW * 1.05);
+const LAST_SECTIONS = ["work_model", "tasks", "jobs", "approval", "precedence", "communication"];
+
+/** 템플릿 폴더를 agent 폴더처럼 읽은 역할 정의 */
+function templateRoles(): Record<string, AgentDef> {
+  return Object.fromEntries(loadAgents(TEMPLATE).map((a) => [a.name, a]));
+}
+const none = { has: () => false, hasDll: () => false };
+
+test("SYSTEM.md 조립: 역할의 도구에 따라 절을 고르고, 본 대화의 절은 가져오지 않는다 (§3 표)", () => {
+  const sys = "<tool_use>T</tool_use>\n<shell>S</shell>\n<editing>E</editing>\n<working_rules>W</working_rules>\n<tasks>X</tasks>\n<approval>A</approval>";
+  const pick = (tools: string[]) => composeRolePrompt("BODY", tools, sys).text;
+  assert.equal(pick(["read", "grep", "bash"]), "BODY\n\n<tool_use>T</tool_use>\n\n<shell>S</shell>\n\n<working_rules>W</working_rules>\n");
+  assert.equal(pick(["read", "bash", "edit", "write", "background"]), "BODY\n\n<tool_use>T</tool_use>\n\n<shell>S</shell>\n\n<editing>E</editing>\n\n<working_rules>W</working_rules>\n");
+  assert.equal(pick(["write"]), "BODY\n\n<editing>E</editing>\n\n<working_rules>W</working_rules>\n");   // write 하나만 있어도 editing
+  for (const name of LAST_SECTIONS) assert.ok(!ROLE_SECTIONS.some(([n]) => n === name), name);
+});
+
+test("SYSTEM.md 조립: 사용자가 고친 SYSTEM.md 에 절이 없으면 건너뛰고 이름을 알린다 (띄우기는 실패하지 않는다)", () => {
+  const r = composeRolePrompt("BODY", ["read", "bash"], "<tool_use>T</tool_use>\n<working_rules>W</working_rules>");
+  assert.deepEqual(r.skipped, ["shell"]);
+  assert.equal(r.text, "BODY\n\n<tool_use>T</tool_use>\n\n<working_rules>W</working_rules>\n");
+  assert.deepEqual(composeRolePrompt("", ["read"], "").skipped, ["tool_use", "working_rules"]);
+  assert.equal(sectionOf("a <x>1\n2</x> b <x>3</x>", "x"), "<x>1\n2</x>");
+});
+
+test("subagent: 역할 머리의 skills 를 읽고, 없으면 skills 필드가 없다", () => {
+  const dir = nfs.mkdtempSync(join(osTmpdir(), "oxy-roles-"));
+  try {
+    nfs.mkdirSync(join(dir, "agents"));
+    nfs.writeFileSync(join(dir, "agents", "a.md"), "---\nname: a\ntools: read, bash\nskills: find-code,  json-querying\n---\nBODY\n");
+    nfs.writeFileSync(join(dir, "agents", "b.md"), "---\nname: b\ntools: read\nskills:\n---\nBODY\n");
+    nfs.writeFileSync(join(dir, "agents", "c.md"), "---\nname: c\ntools: read\n---\nBODY\n");
+    const by = Object.fromEntries(loadAgents(dir).map((x) => [x.name, x]));
+    assert.deepEqual(by.a.skills, ["find-code", "json-querying"]);
+    assert.equal("skills" in by.b, false);
+    assert.equal("skills" in by.c, false);
+  } finally { nfs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("subagent: SYSTEM.md 가 없으면 자식 인자는 예전과 같고, 조립하면 같은 자리에 --system-prompt 가 간다", () => {
+  const agent: AgentDef = { name: "scout", description: "", tools: ["read", "grep"], prompt: "P", skills: ["find-code"] };
+  const parent = { provider: "p", id: "m", thinking: "low" };
+  const before = ["cli.js", "--mode", "json", "-p", "--no-session", "--provider", "p", "--model", "m", "--thinking", "low", "--tools", "read,grep", "--append-system-prompt", "f.md", "Task: t"];
+  assert.deepEqual(childArgs("cli.js", agent, "t", parent, "f.md"), before);
+  assert.deepEqual(childArgs("cli.js", agent, "t", parent, "f.md", "--system-prompt"), before.map((a) => (a === "--append-system-prompt" ? "--system-prompt" : a)));
+});
+
+test("사실 섹션 tools: 켜져 있고 숨기지 않은 도구만, MCP 는 pi 의 안내문, graphin 안내는 그 도구가 있을 때만", () => {
+  const base = { selectedTools: ["read", "bash", "grep", "flow_plan", "mcp__db__query", "mcp__noinfo__x", "edit"], hiddenTools: ["grep", "edit"], toolSnippets: { read: "Read file contents", mcp__db__query: "Run SQL", edit: "E" } };
+  const t = toolsSection(base);
+  const names = t.split("\n").map((l) => l.match(/^- ([\w]+):?/)?.[1]);
+  assert.deepEqual(names, ["read", "bash", "flow_plan", "mcp__db__query", "mcp__noinfo__x"]);
+  assert.match(t, /^- read: Read file contents$/m);
+  assert.match(t, /^- mcp__db__query: Run SQL$/m);
+  assert.match(t, /^- mcp__noinfo__x$/m);                     // 안내문이 없으면 이름만 (지어내지 않는다)
+  assert.ok(!t.includes("graphin"));
+  assert.ok(toolsSection({ selectedTools: ["mcp__graphin__search"] }).includes("Use the mcp__graphin__ tools to navigate code."));
+  assert.ok(!t.includes("find") && !t.includes("subagent"));
+});
+
+test("사실 섹션 cli_programs: 있는 프로그램만, skill 이름은 켜진 skill 일 때만, ast-grep 은 DLL 이 없으면 뺀다", () => {
+  const files = new Set(["bin/rg.exe", "bin/fd.exe", "bin/jq.exe", "bin/ast-grep.exe", "bin/hurl.exe"]);
+  const env = (dlls: string[]) => ({ has: (r: string) => files.has(r), hasDll: (d: string) => dlls.includes(d) });
+  const withDll = cliSection(env(["VCRUNTIME140.dll"]), ["find-code", "structural-code-search"]);
+  assert.deepEqual(withDll.split("\n").map((l) => l.split(":")[0]), ["- rg", "- fd", "- jq", "- ast-grep", "- hurl"]);
+  assert.match(withDll, /^- ast-grep: .* \(skill: structural-code-search\)$/m);
+  assert.match(withDll, /^- rg: .* \(skill: find-code\)$/m);
+  assert.match(withDll, /^- hurl: [^()]*$/m);                  // http-api-testing 이 꺼져 있으면 skill 이름 없이
+  assert.ok(!/just|usql|psmux|obscura|gh|glab|sql:/.test(withDll.replace(/rg|ast-grep|hurl/g, "")));
+  assert.ok(!cliSection(env([]), ["structural-code-search"]).includes("ast-grep"));
+  assert.ok(!cliSection(env([]), []).includes("ast-grep") && !cliSection(env([]), []).includes("hurl") && cliSection(env([]), []).includes("- rg"));   // DLL 이 없으면 ast-grep · hurl 모두 뺀다
+  assert.equal(cliSection(none, ["find-code"]), "");
+  // 역할의 skills 목록이 있으면 rg · fd · jq 와 목록에 있는 skill 의 프로그램만
+  const role = cliSection(env(["VCRUNTIME140.dll"]), ["find-code", "structural-code-search"], new Set(["find-code", "structural-code-search"]));
+  assert.deepEqual(role.split("\n").map((l) => l.split(":")[0]), ["- rg", "- fd", "- jq", "- ast-grep"]);
+});
+
+test("사실 섹션: 본 대화는 skills 환경변수를 무시하고 docs 를 넣고, subagent 는 목록으로 거르고 docs 가 없다", () => {
+  const skills = () => ["find-code", "json-querying", "sql-querying"].map((name) => ({ name, description: "d", filePath: `/s/${name}/SKILL.md` }));
+  const mk = () => ({ selectedTools: ["read", "bash"], toolSnippets: { read: "R" }, skills: skills(), sections: undefined as any });
+  const cli = { has: (r: string) => r === "bin/rg.exe" || r === "bin/usql.exe", hasDll: () => true };
+  const main = mk();
+  applyFacts(main, { subagent: false, skillsEnv: "json-querying", cli, docs: "DOCS" });
+  assert.equal(main.skills.length, 3);                           // 본 대화에는 새지 않는다
+  assert.equal(main.sections.docs, "DOCS");
+  assert.match(main.sections.cli_programs, /usql: .*\(skill: sql-querying\)/);
+  const sub = mk();
+  applyFacts(sub, { subagent: true, skillsEnv: "find-code, json-querying", cli, docs: "DOCS" });
+  assert.deepEqual(sub.skills.map((s: any) => s.name), ["find-code", "json-querying"]);
+  assert.equal(sub.sections.docs, undefined);
+  assert.ok(!sub.sections.cli_programs.includes("usql"));        // 목록에 없는 skill 의 프로그램은 안내하지 않는다
+  // <tools> 는 이벤트의 selectedTools(오래된 목록)가 아니라 지금 켜진 도구로 만든다 (MCP 도구가 나중에 켜진다)
+  const late = mk();
+  let live = ["read", "bash"];
+  applyFacts(late, { subagent: false, activeTools: () => live, cli });
+  live = ["read", "bash", "mcp__db__query"];                      // 처리 함수가 끝난 뒤에 도구가 더 켜졌다
+  const built = { ...late.sections };                              // pi 는 섹션을 이렇게 복사해 글로 만든다 (getter 가 그때 불린다)
+  assert.deepEqual(built.tools.split("\n").map((l: string) => l.split(":")[0]), ["- read", "- bash", "- mcp__db__query"]);
+  const stale = mk();
+  applyFacts(stale, { subagent: false, activeTools: () => { throw new Error("stale"); }, cli });   // 낡은 pi 객체면 처음 만든 글
+  assert.match({ ...stale.sections }.tools, /^- read: R\n- bash:/);
+  const all = mk();
+  applyFacts(all, { subagent: true, skillsEnv: "", cli });       // 목록이 없는 역할은 켜진 skill 모두
+  assert.equal(all.skills.length, 3);
+  assert.deepEqual(filterSkills(skills(), undefined).length, 3);
+  assert.equal(SKILLS_ENV, "OXY_SUBAGENT_SKILLS");
+});
+
+test("사실 섹션: SYSTEM.md 가 있을 때만 켜진다 (사용자 지정 프롬프트 + <agentDir>/SYSTEM.md 파일 확인 하나)", () => {
+  const dir = nfs.mkdtempSync(join(osTmpdir(), "oxy-active-"));
+  try {
+    assert.equal(systemMdActive("custom", dir), false);          // SYSTEM.md 가 없으면 아무것도 하지 않는다
+    nfs.writeFileSync(join(dir, "SYSTEM.md"), "x");
+    assert.equal(systemMdActive("custom", dir), true);
+    assert.equal(systemMdActive(undefined, dir), false);         // pi 의 기본 프롬프트(사용자 지정 없음)는 건드리지 않는다
+    assert.equal(systemMdActive("", dir), false);
+  } finally { nfs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("SYSTEM.md 조립: tools 줄이 없는 역할은 pi 기본 도구를 받으므로 네 절을 모두 붙인다", () => {
+  const sys = "<tool_use>T</tool_use>\n<shell>S</shell>\n<editing>E</editing>\n<working_rules>W</working_rules>";
+  const r = composeRolePrompt("BODY", [], sys);
+  assert.equal(r.text, "BODY\n\n<tool_use>T</tool_use>\n\n<shell>S</shell>\n\n<editing>E</editing>\n\n<working_rules>W</working_rules>\n");
+  assert.deepEqual([r.skipped, r.mismatched], [[], []]);
+});
+
+test("SYSTEM.md 조립: 역할에 없는 도구를 말하는 절은 쪼개지 않고 로그 한 줄로 알린다 (제공 역할 셋은 아무 줄도 남기지 않는다)", () => {
+  const compose = (tools: string[]) => composeRolePrompt("B", tools, SYSTEM_MD);
+  const lines = (tools: string[]) => composeLogLines("x", tools, compose(tools));
+  for (const r of Object.values(templateRoles())) assert.deepEqual(lines(r.tools), [], r.name);
+  const noBash = lines(["read", "grep"]);
+  assert.equal(noBash.length, 1);
+  assert.match(noBash[0], /<tool_use> 절이 bash 도구를 말하지만 이 역할에는 없음 \(agent=x, tools=read,grep\)/);
+  const noGrep = lines(["read", "bash"]);
+  assert.equal(noGrep.length, 1);
+  assert.match(noGrep[0], /<tool_use> 절이 grep 도구를/);
+  const noEdit = lines(["write"]);
+  assert.ok(noEdit.some((l) => /<editing> 절이 edit 도구를/.test(l)), noEdit.join("\n"));
+  // 글은 그대로 붙는다 (승인된 글을 쪼개지 않는다)
+  assert.ok(compose(["read", "grep"]).text.includes(sectionOf(SYSTEM_MD, "tool_use")!));
+  assert.deepEqual(lines([]), []);                                 // 도구를 알 수 없으면 따지지 않는다
+});
+
+test("SYSTEM.md 조립: SYSTEM.md 가 있는데 읽지 못하면 알 수 있다 (없으면 조용히 예전 방식)", () => {
+  const dir = nfs.mkdtempSync(join(osTmpdir(), "oxy-sysmd-"));
+  try {
+    assert.deepEqual(readSystemMd(dir), {});
+    assert.deepEqual(readSystemMd(undefined), {});
+    nfs.mkdirSync(join(dir, "SYSTEM.md"));                         // 파일이 아니라 폴더: 읽을 수 없다
+    assert.deepEqual(readSystemMd(dir), { unreadable: true });
+    nfs.rmdirSync(join(dir, "SYSTEM.md"));
+    nfs.writeFileSync(join(dir, "SYSTEM.md"), "X");
+    assert.deepEqual(readSystemMd(dir), { text: "X" });
+  } finally { nfs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("cli_programs: VC++ 런타임 DLL 표가 scripts/vcrt.sh 와 같고, DLL 이 없으면 ast-grep · hurl · obscura 를 뺀다", () => {
+  const sh = nfs.readFileSync(join(REPO, "scripts", "vcrt.sh"), "utf8");
+  const body = sh.match(/vcrt_needs\(\) \{ case "\$1" in (.*) esac; \}/)![1];
+  const fromSh: Record<string, string[]> = {};
+  for (const m of body.matchAll(/([\w|-]+)\) echo (.+?) ;;/g)) for (const n of m[1].split("|")) fromSh[n] = m[2].trim().split(/\s+/);
+  assert.deepEqual(Object.fromEntries(CLI.filter((c) => c.vcrt?.length).map((c) => [c.name, c.vcrt])), fromSh);
+  const files = new Set(["bin/ast-grep.exe", "bin/hurl.exe", "bin/obscura.exe", "bin/rg.exe"]);
+  const names = (dlls: string[]) => cliSection({ has: (r) => files.has(r), hasDll: (d) => dlls.includes(d) }, []).split("\n").map((l) => l.split(":")[0].slice(2));
+  assert.deepEqual(names([]), ["rg"]);
+  assert.deepEqual(names(["VCRUNTIME140.dll"]), ["rg", "ast-grep", "hurl"]);                         // obscura 는 두 번째 DLL 도 필요
+  assert.deepEqual(names(["VCRUNTIME140.dll", "VCRUNTIME140_1.dll"]), ["rg", "ast-grep", "hurl", "obscura"]);
+  assert.equal(typeof cliEnvFor(undefined).hasDll, "function");
+});
+
+test("SYSTEM.md 에 환경 낱말이 없고(폐쇄망 · 한국어 · 사내 주소), 조립에 쓰는 절이 모두 있다", () => {
+  assert.doesNotMatch(SYSTEM_MD, /closed|offline|network|internet|intranet|Korean|[가-힣]|https?:\/\/|\.co\.kr|\.local\b|corp/i);
+  for (const [name] of ROLE_SECTIONS) assert.ok(sectionOf(SYSTEM_MD, name), `<${name}> 절이 없음`);
+  for (const name of LAST_SECTIONS) assert.ok(sectionOf(SYSTEM_MD, name), `<${name}> 절이 없음`);
+  // 가져다 쓰는 절에는 "사용자" 가 없다: subagent 의 답을 읽는 것은 본 대화다
+  for (const [name] of ROLE_SECTIONS) assert.doesNotMatch(sectionOf(SYSTEM_MD, name)!, /\buser/i, name);
+  // pi 가 쓰는 섹션 이름과 겹치지 않는다
+  for (const pi of ["tools", "rules", "docs", "addendum", "project_context", "skills", "cwd"]) assert.ok(!sectionOf(SYSTEM_MD, pi), pi);
+});
+
+test("역할 파일: 도구에서 find · ls 를 뺐고, skills 는 skill-library 에 있는 것이다", () => {
+  const roles = templateRoles();
+  assert.deepEqual(Object.keys(roles).sort(), ["reviewer", "scout", "worker"]);
+  const library = new Set(nfs.readdirSync(join(REPO, "agent", "skill-library")));
+  for (const r of Object.values(roles)) {
+    assert.ok(!r.tools.includes("find") && !r.tools.includes("ls"), `${r.name}: ${r.tools}`);
+    for (const s of r.skills ?? []) assert.ok(library.has(s), `${r.name}: skill ${s}`);
+  }
+  assert.deepEqual(roles.scout.tools, ["read", "grep", "bash"]);
+  assert.deepEqual(roles.worker.tools, ["read", "bash", "edit", "write", "grep", "background"]);
+});
+
+// ---- 조립된 프롬프트 (pi 의 실제 buildSystemPrompt) ----
+const piPrompt = nfs.existsSync(join(PI_DIST, "core", "system-prompt.js")) ? await import(toFileUrl(join(PI_DIST, "core", "system-prompt.js")).href) : null;
+const piTools = nfs.existsSync(join(PI_DIST, "core", "tools", "index.js")) ? await import(toFileUrl(join(PI_DIST, "core", "tools", "index.js")).href) : null;
+/** 번들 pi 의 도구 안내문 (read · edit · write · grep · bash) */
+const snippets = (): Record<string, string> => Object.fromEntries(["read", "edit", "write", "grep", "bash"].map((n) => {
+  const make = piTools[`create${n[0].toUpperCase()}${n.slice(1)}ToolDefinition`];
+  return [n, make(REPO).promptSnippet as string];
+}));
+/** 설치본처럼 켜진 skill: skill-library 의 SKILL.md 머리말 (SYSTEM.md 방식에서는 템플릿의 덮어쓴 것이 우선) */
+function libSkills(): Array<{ name: string; description: string; filePath: string; baseDir: string; disableModelInvocation: boolean }> {
+  const out = [];
+  for (const name of nfs.readdirSync(join(REPO, "agent", "skill-library")).sort()) {
+    if (name === "code-graph-search") continue;            // graphin 은 번들에 없다
+    const over = join(TEMPLATE, "skill-library", name, "SKILL.md");
+    const text = nfs.readFileSync(nfs.existsSync(over) ? over : join(REPO, "agent", "skill-library", name, "SKILL.md"), "utf8");
+    const description = text.match(/^description:\s*(.+)$/m)![1].trim();
+    out.push({ name, description, filePath: `C:/Users/someone/AppData/Local/Programs/oxygen-pi/agent/skills/${name}/SKILL.md`, baseDir: `x/${name}`, disableModelInvocation: false });
+  }
+  return out;
+}
+const FORBIDDEN_PI = ["You are a coding assistant running inside pi", "Additional tools may be available", "Pi documentation (read only", "Be concise in your responses", "Show file paths clearly"];
+const files = { has: (r: string) => nfs.existsSync(join(REPO, r)), hasDll: () => true };
+
+/** 본 대화 또는 역할 하나의 프롬프트를 pi 가 만드는 대로 조립한다 (oxy-system-prompt 의 applyFacts 포함) */
+function assemble(role?: string) {
+  const def = role ? templateRoles()[role] : undefined;
+  const tools = def ? def.tools : ["read", "bash", "edit", "write", "grep", "flow_plan", "flow_note", "flow_show", "background", "subagent"];
+  const customPrompt = def ? composeRolePrompt(def.prompt, def.tools, SYSTEM_MD).text : SYSTEM_MD;
+  const o: any = {
+    cwd: REPO, customPrompt, selectedTools: tools, hiddenTools: [], toolSnippets: snippets(),
+    contextFiles: [{ path: "C:/Users/someone/AppData/Local/Programs/oxygen-pi/agent/AGENTS.md", content: nfs.readFileSync(join(TEMPLATE, "AGENTS.md"), "utf8").trim() }],
+    skills: libSkills(),
+  };
+  const opts = piPrompt.normalizeBuildSystemPromptOptions(o);
+  applyFacts(opts, {
+    subagent: Boolean(def), skillsEnv: def?.skills?.join(","), cli: files,
+    docs: def ? undefined : docsLine("C:/Users/someone/AppData/Local/Programs/oxygen-pi/vendor/pi/node_modules/@earendil-works/pi-coding-agent/docs", "C:/Users/someone/AppData/Local/Programs/oxygen-pi/vendor/pi/node_modules/@earendil-works/pi-coding-agent/examples"),
+  });
+  const prompt: string = piPrompt.buildSystemPrompt(opts);
+  const declared = tools.slice();
+  return { prompt, declared, def };
+}
+const NEEDS_PI = { skip: piPrompt && piTools ? false : "번들 pi(vendor/pi)가 없음 → just fetch" };
+
+test("tools 섹션 한계: 둘째 걸음을 시작할 때 굳는다 — 첫 걸음 사이에 켜진 도구는 둘째 걸음에 보이고, 둘째 걸음 사이에 켜진 것은 다음 사용자 메시지부터 (pi 의 normalize 로)", NEEDS_PI, () => {
+  const cli = { has: () => false, hasDll: () => false };
+  const base = { cwd: REPO, customPrompt: "custom", selectedTools: ["read"], toolSnippets: { read: "R" }, skills: [] };
+  const names = (o: any) => o.sections.tools.split("\n").map((l: string) => l.split(":")[0].replace("- ", ""));
+  let live = ["read"];
+  const run: any = piPrompt.normalizeBuildSystemPromptOptions(base);
+  applyFacts(run, { subagent: false, activeTools: () => live, cli });   // before_agent_start: 옵션에 getter 를 단다
+  const step1: any = piPrompt.normalizeBuildSystemPromptOptions(run);      // 첫 걸음의 프롬프트
+  assert.deepEqual(names(step1), ["read"]);
+  live = ["read", "mcp__db__query"];                                     // 첫 걸음 사이에 켜졌다 (늦게 연결된 MCP 서버)
+  const step2: any = piPrompt.normalizeBuildSystemPromptOptions({ ...run, selectedTools: live });   // pi 의 둘째 걸음 시작: 아직 getter 가 있다
+  assert.deepEqual(names(step2), ["read", "mcp__db__query"], "첫 걸음 사이에 켜진 도구는 둘째 걸음에 보인다");
+  assert.ok(piPrompt.buildSystemPrompt(step2).includes("mcp__db__query"));
+  live = ["read", "mcp__db__query", "late_tool"];                        // 둘째 걸음 사이에 켜졌다
+  const step3: any = piPrompt.normalizeBuildSystemPromptOptions({ ...step2, selectedTools: live });  // 셋째 걸음: 이미 글이다
+  assert.ok(!step3.sections.tools.includes("late_tool"), "둘째 걸음 뒤에 켜진 도구는 굳은 글에 없다");
+  const next: any = piPrompt.normalizeBuildSystemPromptOptions(base);    // 다음 사용자 메시지: before_agent_start 가 다시 불린다
+  applyFacts(next, { subagent: false, activeTools: () => live, cli });
+  assert.ok(piPrompt.normalizeBuildSystemPromptOptions(next).sections.tools.includes("late_tool"));
+});
+
+for (const role of [undefined, "scout", "reviewer", "worker"]) {
+  const label = role ?? "본 대화";
+  test(`M0 (${label}): <tools> 는 실제 선언된 도구와 같고, pi 기본 문구가 남지 않고, 없는 도구의 이름이 나오지 않는다`, NEEDS_PI, () => {
+    const { prompt, declared } = assemble(role);
+    const toolsBlock = prompt.match(/<tools>\n([\s\S]*?)\n<\/tools>/)?.[1] ?? "";
+    const listed = toolsBlock.split("\n").map((l) => l.match(/^- ([\w]+)/)?.[1]).filter(Boolean);
+    assert.deepEqual([...listed].sort(), [...declared].sort());
+    for (const text of FORBIDDEN_PI) assert.ok(!prompt.includes(text), `pi 기본 문구가 남음: ${text}`);
+    assert.ok(prompt.indexOf(role ? `You are the ${role} of Oxygen Pi` : "You are Oxygen Pi") === 0, "프롬프트의 맨 앞은 역할의 정체");
+    const lacking = (names: string[]) => names.filter((n) => !declared.includes(n));
+    // 역할이 갖지 않은 도구는 어디에도 이름이 나오지 않는다 (SYSTEM.md 의 절 · 역할 글 · skill 목록 · AGENTS.md 모두)
+    if (role) {
+      for (const bad of ["flow_", "subagent", ...lacking(["background"])]) assert.ok(!prompt.includes(bad), `${label}: '${bad}' 이(가) 프롬프트에 있음`);
+      assert.ok(!/<(work_model|tasks|jobs|approval|precedence|communication)>/.test(prompt), "본 대화의 절이 따라옴");
+      assert.ok(!prompt.includes("<docs>"));
+      assert.ok(prompt.includes("<project_context>") && prompt.includes("<skills>") && prompt.includes("<cwd>"));
+    } else {
+      for (const tag of ["work_model", "tasks", "jobs", "tool_use", "shell", "editing", "working_rules", "approval", "precedence", "communication", "tools", "cli_programs", "docs", "project_context", "skills", "cwd"]) {
+        assert.ok(prompt.includes(`<${tag}>`) && prompt.includes(`</${tag}>`), `<${tag}>`);
+      }
+    }
+  });
+}
+
+test("M0: 역할이 받는 skill 은 역할 머리의 skills 뿐이고, 목록이 없는 worker 는 켜진 skill 모두", NEEDS_PI, () => {
+  const names = (p: string) => [...p.matchAll(/<skill>\n\s+<name>([^<]+)<\/name>/g)].map((m) => m[1]).sort();
+  assert.deepEqual(names(assemble("scout").prompt), ["find-code", "json-querying", "structural-code-search"]);
+  assert.deepEqual(names(assemble("reviewer").prompt), ["find-code", "project-task-running", "structural-code-search"]);
+  assert.deepEqual(names(assemble("worker").prompt), libSkills().map((s) => s.name).sort());
+  assert.deepEqual(names(assemble().prompt), libSkills().map((s) => s.name).sort());
+});
+
+test("M0: 본 대화 프롬프트는 지금(12,927바이트)의 105% 이하 (<docs> 포함)", NEEDS_PI, () => {
+  const sizes: Record<string, number> = {};
+  for (const role of [undefined, "scout", "reviewer", "worker"]) sizes[role ?? "main"] = Buffer.byteLength(assemble(role).prompt);
+  console.log(`  prompt bytes ${JSON.stringify(sizes)} (limit ${SIZE_LIMIT})`);
+  assert.ok(sizes.main <= SIZE_LIMIT, `본 대화 ${sizes.main}바이트 > ${SIZE_LIMIT}`);
+  assert.ok(assemble().prompt.includes("<docs>"));
+});
+
+test("M0: cli_programs 와 tool_use 가 짝이다: ast-grep outline 안내는 ast-grep 이 있을 때만 쓰라고 하고, 없으면 목록에서 빠진다", NEEDS_PI, () => {
+  assert.match(sectionOf(SYSTEM_MD, "tool_use")!, /when <cli_programs> lists ast-grep/);
+  const o: any = piPrompt.normalizeBuildSystemPromptOptions({ cwd: REPO, customPrompt: SYSTEM_MD, selectedTools: ["read", "bash"], skills: libSkills() });
+  applyFacts(o, { subagent: false, cli: { has: files.has, hasDll: () => false } });
+  assert.ok(!piPrompt.buildSystemPrompt(o).match(/<cli_programs>[\s\S]*ast-grep:[\s\S]*<\/cli_programs>/));
+});
+
+test("pi 계약: 사용자 지정 프롬프트가 바꾸는 것 · 남기는 것을 알린다 (번들 pi 는 통과, 바뀐 pi 는 실패)", NEEDS_PI, () => {
+  const read = (...p: string[]) => nfs.readFileSync(join(PI_DIST, ...p), "utf8");
+  const src = { resourceLoader: read("core", "resource-loader.js"), args: read("cli", "args.js") };
+  assert.deepEqual(customPromptLines(piPrompt, src).filter((l) => l.startsWith("FAIL")), []);
+  assert.ok(customPromptLines(piPrompt, src).length >= 5);
+  // 음성: pi 가 바뀐 모양 (기본 tools 가 사용자 지정 프롬프트에도 남음 · skills 섹션이 사라짐 · --system-prompt 가 경로를 읽지 않음)
+  const changed = {
+    ...piPrompt,
+    buildSystemPromptSections: (i: any) => {
+      const s = piPrompt.buildSystemPromptSections(i);
+      delete s.skills;
+      return { ...s, tools: "<tools>\npi default\n</tools>" };
+    },
+  };
+  const bad = customPromptLines(changed, { resourceLoader: src.resourceLoader.replace("existsSync(input)", "false"), args: src.args.replace("--system-prompt", "--sys") }).filter((l) => l.startsWith("FAIL"));
+  assert.ok(bad.some((l) => l.includes("skills 섹션이 사라짐")), bad.join("\n"));
+  assert.ok(bad.some((l) => l.includes("tools 가 pi 의 기본 tools 를 대신하지 않음")), bad.join("\n"));
+  assert.ok(bad.some((l) => l.includes("resolvePromptInput")), bad.join("\n"));
+  assert.ok(bad.some((l) => l.includes("--system-prompt 인자가 없음")), bad.join("\n"));
+});
+
+test("pi 계약: getter 섹션을 처음 한 번만 읽는 pi · 필요한 선언이 없는 pi 는 실패한다 (음성 대조)", NEEDS_PI, () => {
+  const read = (...p: string[]) => nfs.readFileSync(join(PI_DIST, ...p), "utf8");
+  const dts = ["core/extensions/types.d.ts"].map((f) => read(...f.split("/"))).join("\n");
+  const src = { resourceLoader: read("core", "resource-loader.js"), args: read("cli", "args.js"), dts };
+  assert.deepEqual(customPromptLines(piPrompt, src).filter((l) => l.startsWith("FAIL")), []);   // 양성 대조: 번들 pi 는 통과
+  let cached: any;
+  const frozen = { ...piPrompt, buildSystemPromptSections: (i: any) => (cached ??= piPrompt.buildSystemPromptSections(i)) };
+  assert.ok(customPromptLines(frozen, src).some((l) => l.startsWith("FAIL") && l.includes("getter")));
+  assert.ok(customPromptLines(piPrompt, { ...src, dts: "interface X {}" }).some((l) => l.startsWith("FAIL") && l.includes("getActiveTools")));
+});
+
+test("회귀: SYSTEM.md 가 없으면 기본 프롬프트에 손대지 않고, oxy-prompt-trim 의 docs 문단은 예전과 같다", NEEDS_PI, () => {
+  const o: any = piPrompt.normalizeBuildSystemPromptOptions({ cwd: REPO, selectedTools: ["read", "bash"], skills: libSkills() });
+  const before = piPrompt.buildSystemPrompt(o);
+  assert.equal(systemMdActive(o.customPrompt, nfs.mkdtempSync(join(osTmpdir(), "oxy-none-"))), false);   // 사용자 지정 프롬프트가 없으면 확장이 켜지지 않는다
+  assert.equal(piPrompt.buildSystemPrompt(o), before);
+  assert.ok(before.includes("You are a coding assistant running inside pi"));
+  const pointer = docsPointer(before)!;
+  assert.ok(pointer.startsWith("Pi harness docs — read only when the user asks about pi itself: ") && pointer.endsWith("Read only the topic you need; large files in parts."));
+});
+
+// ---------------------------------------------------------------- subagent 이어서 시키기 (docs/system-prompt-spec.md §3, OXY_SUBAGENT_RESUME)
+
+/** 이어서 시키기 시험 도구: 작업 관리자 · 역할 · 첫 작업(세션 파일이 있는 것) */
+async function resumeKit(first: { state?: string; cwd?: string; session?: boolean } = {}) {
+  const { JobManager } = await import("../agent/extensions/oxy-jobs/manager.ts");
+  const R = await import("../agent/extensions/oxy-jobs/resume.ts");
+  const dir = nfs.mkdtempSync(join(osTmpdir(), "oxy-resume-"));
+  const cwd = join(dir, "work"); nfs.mkdirSync(cwd);
+  const mgr = new JobManager(join(dir, "jobs"), { maxBash: 1, maxAgents: 1 });
+  const role: AgentDef = { name: "scout", description: "", tools: ["read"], prompt: "P" };
+  const target = { provider: "oxy-vllm", model: "m1", thinking: "low", level: "deep", connection: "vllm" };
+  const env = { cwd, role: (n: string) => (n === "scout" ? role : undefined), connectionGone: (_p?: string) => false };
+  const agentJob = (state: string, extra: Record<string, unknown> = {}) => {
+    const j = mgr.create("agent", "scout: x", false, { agent: "scout", task: "x", target: { ...target }, ...extra });
+    j.state = state as any;
+    return j;
+  };
+  const f = agentJob(first.state ?? "done");
+  f.session = { id: f.id, dir: R.sessionDirFor(mgr.runDir, f.id), cwd: first.cwd ?? cwd };
+  if (first.session !== false) { nfs.mkdirSync(f.session.dir, { recursive: true }); nfs.writeFileSync(join(f.session.dir, `2026-01-01T00-00-00-000Z_${f.id}.jsonl`), `${JSON.stringify({ type: "session", id: f.id })}\n`); }
+  /** 앞 작업에 이어 한 번 더 한 작업 (같은 세션) */
+  const next = (state: string) => { const j = agentJob(state, { resumes: [...mgr.jobs.values()].at(-1)?.id }); j.session = { ...f.session! }; return j; };
+  return { R, mgr, env, f, role, target, agentJob, next, cwd, done: () => nfs.rmSync(dir, { recursive: true, force: true }) };
+}
+
+test("이어서 시키기: 켜는 값은 on · 1 · true 만이고, 기본은 꺼짐", async () => {
+  const { resumeEnabled } = await import("../agent/extensions/oxy-jobs/resume.ts");
+  assert.equal(resumeEnabled({}), false);
+  for (const v of ["on", "ON", "1", "true"]) assert.equal(resumeEnabled({ OXY_SUBAGENT_RESUME: v }), true, v);
+  for (const v of ["", "off", "0", "false", "yes"]) assert.equal(resumeEnabled({ OXY_SUBAGENT_RESUME: v }), false, v);
+});
+
+test("이어서 시키기: 도구 글은 영어 한두 문장이고 resume 과 새 helper 를 말한다", async () => {
+  const { RESUME_DESCRIPTION, RESUME_PARAM } = await import("../agent/extensions/oxy-jobs/resume.ts");
+  assert.match(RESUME_DESCRIPTION, /resume=<[^>]*job id>/);
+  assert.match(RESUME_DESCRIPTION, /Unrelated work needs a new helper\.$/);
+  assert.ok(RESUME_DESCRIPTION.split(/(?<=\.)\s/).length <= 2, RESUME_DESCRIPTION);
+  assert.ok(RESUME_PARAM.length < 160 && /job id/i.test(RESUME_PARAM));
+});
+
+test("이어서 시키기: 자식 인자 — 세션이 없으면 예전과 같고, 있으면 --no-session 자리에 --session-id · --session-dir", () => {
+  const agent: AgentDef = { name: "scout", description: "", tools: ["read"], prompt: "P" };
+  const parent = { provider: "p", id: "m", thinking: "low" };
+  const off = childArgs("cli.js", agent, "t", parent, "f.md");
+  assert.deepEqual(off.slice(0, 5), ["cli.js", "--mode", "json", "-p", "--no-session"]);
+  const on = childArgs("cli.js", agent, "t", parent, "f.md", "--append-system-prompt", { id: "job-3", dir: "D/sessions/job-3" });
+  assert.deepEqual(on.slice(0, 8), ["cli.js", "--mode", "json", "-p", "--session-id", "job-3", "--session-dir", "D/sessions/job-3"]);
+  assert.ok(!on.includes("--no-session"));
+  assert.deepEqual(on.slice(8), off.slice(5), "나머지 인자는 같다");
+});
+
+test("이어서 시키기: 이어서 하는 실행은 앞의 모델 · thinking 을 그대로 쓰고 역할 정의의 값은 쓰지 않는다", async () => {
+  const { argsFor } = await import("../agent/extensions/oxy-jobs/subagent.ts");
+  const agent: AgentDef = { name: "scout", description: "", tools: ["read"], prompt: "P", provider: "other", model: "other-m", thinking: "high" };
+  const fixed = { level: "deep", provider: "oxy-vllm", model: "m1", thinking: "low" };
+  const a = argsFor("cli.js", agent, "t", { parent: { provider: "x", id: "y", thinking: "off" }, target: null, fixedTarget: fixed }, undefined, undefined, { id: "job-1", dir: "D" });
+  assert.deepEqual(a.slice(4, 12), ["--session-id", "job-1", "--session-dir", "D", "--provider", "oxy-vllm", "--model", "m1"]);
+  assert.equal(a[a.indexOf("--thinking") + 1], "low");
+});
+
+test("이어서 시키기: 거절 — 모르는 번호 · 셸 Job · 세션이 없는 Job", async () => {
+  const k = await resumeKit();
+  try {
+    const bash = k.mgr.create("bash", "ls", false);
+    bash.state = "done";
+    const plain = k.agentJob("done");   // 이어서 시키기를 켜기 전에 띄운 helper: 세션이 없다
+    for (const [id, re] of [["job-99", /unknown job id "job-99".*[Ss]tart a new helper/s], [bash.id, /shell job.*[Ss]tart a new helper/s], [plain.id, /no saved session.*[Ss]tart a new helper/s]] as const) {
+      const p = k.R.planResume(k.mgr, id, k.env);
+      assert.equal(p.ok, false, id);
+      assert.match((p as any).answer, re, id);
+    }
+  } finally { k.done(); }
+});
+
+test("이어서 시키기: 끝난 Job 은 처음 번호로도 나중 번호로도 가장 최근 Job 에서 이어진다", async () => {
+  const k = await resumeKit();
+  try {
+    const j2 = k.next("done");
+    const j3 = k.next("done");
+    for (const id of [k.f.id, j2.id, j3.id]) {
+      const p = k.R.planResume(k.mgr, id, k.env);
+      assert.equal(p.ok, true, id);
+      assert.equal((p as any).from.id, j3.id, `${id} 로 불러도 가장 최근 ${j3.id} 에서 이어진다`);
+      assert.deepEqual((p as any).session, k.f.session, "세션은 처음 번호의 것이다");
+      assert.equal((p as any).session.id, k.f.id);
+      assert.equal((p as any).agent.name, "scout");
+      assert.deepEqual((p as any).target, k.target, "앞의 모델 · 수준 · 연결 그대로");
+    }
+  } finally { k.done(); }
+});
+
+test("이어서 시키기: 같은 줄기의 Job 이 실행 중이거나 슬롯을 기다리면 거절하고, 두 번째 이어서 시키기는 첫 번째가 끝나기 전에는 안 된다", async () => {
+  const k = await resumeKit();
+  try {
+    assert.equal(k.R.planResume(k.mgr, k.f.id, k.env).ok, true);
+    // 첫 번째 이어서 시키기가 Job 을 만들면(대기 중) 같은 줄기의 두 번째는 거절된다
+    const waiting = k.next("queued");
+    for (const id of [k.f.id, waiting.id]) {
+      const p = k.R.planResume(k.mgr, id, k.env);
+      assert.equal(p.ok, false, id);
+      assert.match((p as any).answer, new RegExp(`${waiting.id}.*still running.*after it has finished`, "s"), "슬롯을 기다리는 것도 실행 중으로 센다");
+    }
+    waiting.state = "running";
+    assert.match((k.R.planResume(k.mgr, k.f.id, k.env) as any).answer, /still running/);
+    waiting.state = "done";
+    assert.equal(k.R.planResume(k.mgr, k.f.id, k.env).ok, true, "끝나면 다시 된다");
+    // 다른 줄기는 영향이 없다
+    const other = k.agentJob("running");
+    assert.equal(k.R.planResume(k.mgr, k.f.id, k.env).ok, true);
+    assert.equal(other.state, "running");
+  } finally { k.done(); }
+});
+
+test("이어서 시키기: 중지된 Job 은 이어서 하지 않는다 (시간 제한으로 끝난 것 · 줄기의 가운데에서 중지된 것도)", async () => {
+  const k = await resumeKit({ state: "stopped" });
+  try {
+    const p = k.R.planResume(k.mgr, k.f.id, k.env);
+    assert.equal(p.ok, false);
+    assert.match((p as any).answer, /was stopped.*possibly by the user.*Start a new helper/s);
+    assert.doesNotMatch((p as any).answer, /time limit/);
+    k.f.stopReason = "time limit 60m";
+    const tl = (k.R.planResume(k.mgr, k.f.id, k.env) as any).answer;
+    assert.match(tl, /reached its time limit \(time limit 60m\).*background action=output id=job-1.*[Ss]tart a new helper/s, "시간 제한: 이유 · 부분 결과가 있는 곳 · 새로 띄우라");
+    assert.doesNotMatch(tl, /possibly by the user/, "이유를 아는데 사용자가 멈췄을 수 있다고 말하지 않는다");
+    // 줄기의 가장 최근 Job 이 중지됐으면 앞 번호로 불러도 거절
+    const k2 = await resumeKit();
+    try {
+      const j2 = k2.next("stopped");
+      for (const id of [k2.f.id, j2.id]) assert.equal(k2.R.planResume(k2.mgr, id, k2.env).ok, false, id);
+    } finally { k2.done(); }
+  } finally { k.done(); }
+});
+
+test("이어서 시키기: 실패한 Job 은 세션이 있으면 이어서 할 수 있다 (사용자가 멈춘 것이 아니다)", async () => {
+  const k = await resumeKit({ state: "failed" });
+  try {
+    assert.equal(k.R.planResume(k.mgr, k.f.id, k.env).ok, true);
+    nfs.rmSync(k.f.session!.dir, { recursive: true, force: true });
+    assert.match((k.R.planResume(k.mgr, k.f.id, k.env) as any).answer, /saved session is missing or unreadable.*[Ss]tart a new helper/s, "세션 파일이 없으면 이어서 하지 않고 알린다 (pi 는 조용히 새 세션을 만든다)");
+  } finally { k.done(); }
+});
+
+test("이어서 시키기: 역할 파일이 지워졌거나 연결이 지워졌거나 폴더가 바뀌었으면 거절하고, 역할 파일을 고쳤으면 지금 글로 이어진다", async () => {
+  const k = await resumeKit();
+  try {
+    assert.match((k.R.planResume(k.mgr, k.f.id, { ...k.env, role: () => undefined }) as any).answer, /role "scout" no longer exists.*[Ss]tart a new helper/s);
+    assert.match((k.R.planResume(k.mgr, k.f.id, { ...k.env, connectionGone: (p?: string) => p === "oxy-vllm" }) as any).answer, /connection.*removed.*[Ss]tart a new helper/s);
+    assert.match((k.R.planResume(k.mgr, k.f.id, { ...k.env, cwd: join(k.cwd, "..") }) as any).answer, /worked in .*work.*[Ss]tart a new helper/s, "다른 폴더에서는 pi 가 그 세션을 찾지 못하고 새로 만든다");
+    const edited: AgentDef = { ...k.role, prompt: "EDITED", tools: ["read", "bash"] };
+    const p = k.R.planResume(k.mgr, k.f.id, { ...k.env, role: () => edited });
+    assert.equal(p.ok, true);
+    assert.equal((p as any).agent.prompt, "EDITED", "역할 글은 매번 지금 파일에서 조립한다");
+    nfs.rmSync(k.cwd, { recursive: true, force: true });
+    assert.match((k.R.planResume(k.mgr, k.f.id, k.env) as any).answer, /no longer exists.*[Ss]tart a new helper/s, "작업 폴더가 없어졌다");
+  } finally { k.done(); }
+});
+
+test("이어서 시키기: 줄기마다 세션 폴더가 따로이고 실행 폴더 안에 있다", async () => {
+  const { sessionDirFor } = await import("../agent/extensions/oxy-jobs/resume.ts");
+  const run = join("A", "jobs", "run-1-2");
+  assert.equal(sessionDirFor(run, "job-3"), join(run, "sessions", "job-3"));
+  assert.notEqual(sessionDirFor(run, "job-3"), sessionDirFor(run, "job-4"));
+  assert.notEqual(sessionDirFor(join(run, "sub", "job-1"), "job-1"), sessionDirFor(run, "job-1"), "자식 안의 helper 는 본 대화의 세션과 폴더를 나누지 않는다 — 실행 폴더가 다르다");
+});
+
+test("이어서 시키기: 실행 폴더를 지우면 세션도 함께 지워진다 (pruneRuns)", async () => {
+  const { pruneRuns, runDirName } = await import("../agent/extensions/oxy-jobs/state.ts");
+  const { sessionDirFor } = await import("../agent/extensions/oxy-jobs/resume.ts");
+  const jobsDir = nfs.mkdtempSync(join(osTmpdir(), "oxy-resume-prune-"));
+  try {
+    const run = join(jobsDir, runDirName(999999, 5000));   // 끝난 실행
+    const keep = join(jobsDir, runDirName(999999, 6000));
+    for (const r of [run, keep]) { nfs.mkdirSync(sessionDirFor(r, "job-1"), { recursive: true }); nfs.writeFileSync(join(sessionDirFor(r, "job-1"), "x_job-1.jsonl"), "{}\n"); }
+    pruneRuns(jobsDir, 1);
+    assert.equal(nfs.existsSync(run), false);
+    assert.equal(nfs.existsSync(join(sessionDirFor(run, "job-1"), "x_job-1.jsonl")), false, "세션 파일이 실행 폴더와 함께 사라진다");
+    assert.equal(nfs.existsSync(join(sessionDirFor(keep, "job-1"), "x_job-1.jsonl")), true);
+  } finally { nfs.rmSync(jobsDir, { recursive: true, force: true }); }
+});
+
+test("이어서 시키기: 컨텍스트가 절반을 넘게 찼을 때만 새로 띄우라는 한 줄", async () => {
+  const { contextNote } = await import("../agent/extensions/oxy-jobs/resume.ts");
+  assert.equal(contextNote(50000, 100000), undefined, "정확히 절반은 아니다");
+  assert.equal(contextNote(10000, 100000), undefined);
+  assert.equal(contextNote(undefined, 100000), undefined);
+  assert.equal(contextNote(60000, undefined), undefined, "창 크기를 모르면 말하지 않는다");
+  const n = contextNote(60000, 100000)!;
+  assert.match(n, /more than half full \(60%\).*new helper is better than resuming/);
+  assert.ok(!n.includes("\n"));
+});
+
+test("이어서 시키기: 상태 파일에 resumes 가 실린다 (없는 Job 에는 필드가 없다)", async () => {
+  const k = await resumeKit();
+  try {
+    const j2 = k.next("done");
+    const snap = k.mgr.snapshot(k.cwd).jobs;
+    assert.equal(snap.find((j) => j.id === j2.id)?.resumes, k.f.id);
+    assert.equal("resumes" in snap.find((j) => j.id === k.f.id)!, false);
+  } finally { k.done(); }
+});
+
+// 자식 pi 대신 도는 가짜: 받은 인자를 기록하고, pi 처럼 세션 파일을 남기고, 사용량이 든 이벤트를 낸다. 작업에 HANG 이 있으면 끝나지 않는다
+const FAKE_CHILD = `
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const a = process.argv.slice(2);
+appendFileSync(process.env.FAKE_LOG, JSON.stringify({ args: a, env: process.env.OXY_JOBS_PARENT_JOB }) + "\\n");
+const val = (f) => a[a.indexOf(f) + 1];
+if (a.includes("--session-dir")) { mkdirSync(val("--session-dir"), { recursive: true }); writeFileSync(join(val("--session-dir"), "2026-01-01T00-00-00-000Z_" + val("--session-id") + ".jsonl"), JSON.stringify({ type: "session", id: val("--session-id") }) + "\\n"); }
+const task = a.at(-1);
+if (task.includes("HANG")) setInterval(() => {}, 1000);
+else for (let i = 0; i < Number(process.env.FAKE_TURNS ?? 1); i++) console.log(JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "done " + task }], usage: { input: Number(process.env.FAKE_INPUT ?? 1000), output: 5, cacheRead: 0, cacheWrite: 0, cost: { total: 0.5 } } } }));
+`;
+
+async function fakeChild() {
+  const { runSubagent } = await import("../agent/extensions/oxy-jobs/subagent.ts");
+  const { JobManager } = await import("../agent/extensions/oxy-jobs/manager.ts");
+  const dir = nfs.mkdtempSync(join(osTmpdir(), "oxy-resume-run-"));
+  const cli = join(dir, "fake-pi.mjs");
+  nfs.writeFileSync(cli, FAKE_CHILD);
+  const log = join(dir, "args.jsonl");
+  const mgr = new JobManager(join(dir, "jobs"), { maxBash: 1, maxAgents: 2 });
+  const agent: AgentDef = { name: "scout", description: "", tools: ["read"], prompt: "P" };
+  const calls = () => (nfs.existsSync(log) ? nfs.readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : []);
+  const run = (job: any, task: string, opts: Record<string, unknown> = {}, env: Record<string, string> = {}) =>
+    runSubagent(mgr, job, agent, task, dir, { cli, parent: { provider: "oxy-vllm", id: "m1", thinking: "low" }, childEnv: { FAKE_LOG: log, ...env }, ...opts } as any);
+  return { mgr, run, calls, dir, done: () => nfs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }) };   // 막 끝난 자식이 작업 폴더를 잠시 쥐고 있을 수 있다
+}
+
+test("이어서 시키기: 켜져 있지 않으면 자식은 예전처럼 --no-session 으로 뜨고 세션 폴더가 생기지 않는다", async () => {
+  const f = await fakeChild();
+  try {
+    const j = f.mgr.create("agent", "scout: a", false, { agent: "scout", task: "a" });
+    await f.run(j, "a");
+    assert.equal(j.state, "done");
+    const args: string[] = f.calls()[0].args;
+    assert.ok(args.includes("--no-session") && !args.includes("--session-id") && !args.includes("--session-dir"), args.join(" "));
+    assert.equal(nfs.existsSync(join(f.mgr.runDir, "sessions")), false);
+  } finally { f.done(); }
+});
+
+test("이어서 시키기: 첫 실행은 세션을 남기고, 이어서 한 실행은 같은 세션 · 같은 모델로 새 Job 번호에서 뜬다", async () => {
+  const f = await fakeChild();
+  try {
+    const { sessionDirFor } = await import("../agent/extensions/oxy-jobs/resume.ts");
+    const j1 = f.mgr.create("agent", "scout: a", false, { agent: "scout", task: "a", target: { provider: "oxy-vllm", model: "m1", thinking: "low" } });
+    j1.session = { id: j1.id, dir: sessionDirFor(f.mgr.runDir, j1.id), cwd: f.dir };
+    await f.run(j1, "first", { session: { id: j1.id, dir: j1.session.dir } }, { FAKE_TURNS: "3" });
+    assert.equal(j1.usage?.turns, 3);
+    const j2 = f.mgr.create("agent", "scout: b", false, { agent: "scout", task: "b", target: { ...j1.target }, resumes: j1.id });
+    j2.session = { ...j1.session };
+    await f.run(j2, "second", { session: { id: j2.session.id, dir: j2.session.dir }, fixedTarget: j2.target, parent: { provider: "x", id: "other", thinking: "off" } }, { FAKE_TURNS: "1" });
+    const [c1, c2] = f.calls();
+    assert.deepEqual(c1.args.slice(3, 7), ["--session-id", j1.id, "--session-dir", j1.session.dir]);
+    assert.deepEqual(c2.args.slice(3, 7), ["--session-id", j1.id, "--session-dir", j1.session.dir], "같은 세션");
+    for (const c of [c1, c2]) assert.equal(c.args[c.args.indexOf("--model") + 1], "m1");
+    assert.notEqual(j1.id, j2.id);
+    // 사용량 · 비용은 그 Job 자신의 실행만 센다
+    assert.deepEqual([j2.usage?.turns, j2.usage?.cost], [1, 0.5]);
+    assert.deepEqual([j1.usage?.turns, j1.usage?.cost], [3, 1.5]);
+    assert.equal(j2.state, "done");
+    assert.ok(nfs.readdirSync(j1.session.dir).some((n) => n.endsWith(`_${j1.id}.jsonl`)));
+  } finally { f.done(); }
+});
+
+test("이어서 시키기: 결과 글에 실을 한 줄 — 자식의 컨텍스트가 절반을 넘으면 job.contextNote", async () => {
+  const f = await fakeChild();
+  try {
+    const mk = () => f.mgr.create("agent", "scout: a", false, { agent: "scout", task: "a" });
+    const big = mk(), small = mk(), none = mk();
+    await f.run(big, "a", { session: { id: "job-1", dir: join(f.dir, "s") }, contextWindow: 100000 }, { FAKE_INPUT: "60000" });
+    await f.run(small, "a", { session: { id: "job-1", dir: join(f.dir, "s") }, contextWindow: 100000 }, { FAKE_INPUT: "40000" });
+    await f.run(none, "a", { contextWindow: 100000 }, { FAKE_INPUT: "90000" });   // 이어서 시킬 수 없는 Job 에는 붙이지 않는다
+    assert.match(big.contextNote ?? "", /more than half full/);
+    assert.equal(small.contextNote, undefined);
+    assert.equal(none.contextNote, undefined);
+  } finally { f.done(); }
+});
+
+test("이어서 시키기: 이어서 한 Job 도 중지되고 자식이 끝난다 · 중지된 뒤에는 이어서 할 수 없다", async () => {
+  const f = await fakeChild();
+  try {
+    const { planResume, sessionDirFor } = await import("../agent/extensions/oxy-jobs/resume.ts");
+    const j1 = f.mgr.create("agent", "scout: a", false, { agent: "scout", task: "a" });
+    j1.session = { id: j1.id, dir: sessionDirFor(f.mgr.runDir, j1.id), cwd: f.dir };
+    await f.run(j1, "first", { session: { id: j1.id, dir: j1.session.dir } });
+    const env = { cwd: f.dir, role: () => ({ name: "scout", description: "", tools: ["read"], prompt: "P" }), connectionGone: () => false };
+    assert.equal(planResume(f.mgr, j1.id, env).ok, true);
+    const j2 = f.mgr.create("agent", "scout: b", false, { agent: "scout", task: "b", resumes: j1.id });
+    j2.session = { ...j1.session };
+    const running = f.run(j2, "HANG", { session: { id: j2.session.id, dir: j2.session.dir } });
+    for (let i = 0; i < 100 && !(j2.state === "running" && j2.proc?.pid); i++) await new Promise((r) => setTimeout(r, 50));
+    assert.equal(j2.state, "running");
+    assert.match((planResume(f.mgr, j1.id, env) as any).answer, /still running/);
+    assert.equal(f.mgr.stop(j2.id), true);
+    await running;
+    assert.equal(j2.state, "stopped");
+    assert.notEqual(j2.proc?.exitCode, null, "자식 프로세스가 끝났다");
+    for (const id of [j1.id, j2.id]) assert.match((planResume(f.mgr, id, env) as any).answer, /was stopped/, `${id}: 사용자의 중지를 이어서 하기로 뒤집지 않는다`);
+  } finally { f.done(); }
+});
+
+test("이어서 시키기: 총 시간 한도 · 진행 없음 알림은 이어서 한 Job 에도 그 Job 의 시작부터 센다", async () => {
+  const { sweepJobs } = await import("../agent/extensions/oxy-jobs/sweep.ts");
+  const k = await resumeKit();
+  try {
+    const j2 = k.next("running");
+    j2.startedAt = 1_000_000; j2.lastActivityAt = 1_000_000;
+    const first = k.f; first.startedAt = 0;   // 첫 Job 이 오래 전에 시작했어도 이어서 한 Job 의 시간에 섞이지 않는다
+    const stops: string[] = []; const notes: string[] = [];
+    const io = { notify: (_j: any, t: string) => notes.push(t), stop: (j: any, r: string) => { stops.push(`${j.id}:${r}`); j.state = "stopped"; }, heartbeat: () => null, waitingUntil: () => null };
+    const cfg = { intervalMs: 1, bashIdleMs: 1, agentIdleMs: 60_000, agentMaxMs: 600_000, hungMs: 10 ** 9 };
+    sweepJobs(k.mgr.list(), io, cfg, 1_000_000 + 70_000);
+    assert.equal(notes.length, 1);
+    assert.match(notes[0], new RegExp(`${j2.id} .*no progress`));
+    sweepJobs(k.mgr.list(), io, cfg, 1_000_000 + 600_000);
+    assert.deepEqual(stops, [`${j2.id}:time limit 10m`]);
+    assert.match((k.R.planResume(k.mgr, k.f.id, k.env) as any).answer, /was stopped/);
+  } finally { k.done(); }
+});
+
+test("이어서 시키기: read-before-edit 기록은 이어받지 않는다 — 다시 뜬 자식은 읽기 전에 고칠 수 없다", async () => {
+  const { default: ext } = await import("../agent/extensions/oxy-read-before-edit.ts");
+  const dir = nfs.mkdtempSync(join(osTmpdir(), "oxy-rbe-"));
+  const file = join(dir, "a.txt");
+  nfs.writeFileSync(file, "hello\n");
+  const boot = () => {
+    const h: Record<string, (e: any, c: any) => any> = {};
+    ext({ on: (n: string, fn: any) => { h[n] = fn; } } as any);
+    return h;
+  };
+  try {
+    const ctx = { cwd: dir };
+    const first = boot();
+    first.session_start({}, ctx);
+    await first.tool_result({ toolName: "read", input: { path: file }, isError: false }, ctx);
+    assert.equal(await first.tool_call({ toolName: "edit", input: { path: file } }, ctx), undefined, "읽은 뒤에는 고칠 수 있다");
+    const resumed = boot();   // 같은 세션 파일로 다시 뜬 자식 = 새 프로세스 = 새 기록
+    resumed.session_start({}, ctx);
+    const r = await resumed.tool_call({ toolName: "edit", input: { path: file } }, ctx);
+    assert.equal(r?.block, true);
+    assert.match(r.reason, /have not read/);
+  } finally { nfs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+// ---------------------------------------------------------------- 이어서 시키기 · 검토 반영
+
+test("이어서 시키기: 세션 파일의 첫 줄이 읽히지 않거나 id 가 다르면 이어서 하지 않는다 (pi 는 조용히 새 세션을 만든다)", async () => {
+  const k = await resumeKit();
+  try {
+    const file = join(k.f.session!.dir, `2026-01-01T00-00-00-000Z_${k.f.id}.jsonl`);
+    assert.equal(k.R.planResume(k.mgr, k.f.id, k.env).ok, true);
+    for (const bad of ["not json\n", "{}\n", `${JSON.stringify({ type: "session", id: "other" })}\n`, "", `{"type":"session","id":"${k.f.id}"`]) {
+      nfs.writeFileSync(file, bad);
+      assert.match((k.R.planResume(k.mgr, k.f.id, k.env) as any).answer, /saved session is missing or unreadable.*[Ss]tart a new helper/s, JSON.stringify(bad));
+    }
+    nfs.writeFileSync(file, `${JSON.stringify({ type: "session", id: k.f.id })}\n{"type":"message"}\n`);
+    assert.equal(k.R.planResume(k.mgr, k.f.id, k.env).ok, true, "머리가 맞으면 뒤는 보지 않는다");
+  } finally { k.done(); }
+});
+
+test("이어서 시키기: 작업 번호는 다시 열린 대화의 가장 큰 job-N 다음부터 센다", async () => {
+  const { highestJobNumber } = await import("../agent/extensions/oxy-jobs/resume.ts");
+  const { JobManager } = await import("../agent/extensions/oxy-jobs/manager.ts");
+  assert.equal(highestJobNumber([]), 0);
+  assert.equal(highestJobNumber([{ type: "message", message: { role: "toolResult", content: [{ type: "text", text: "[oxy-jobs] job-3 (scout: x) done; also job-12 and subjob-99, job-x" }] } }]), 12);
+  // pi 는 도구 선언을 담은 system 메시지도 기록에 남긴다: 그 글의 "e.g. job-3" 은 대화에서 나온 번호가 아니다
+  const sys = { type: "message", message: { role: "system", content: "pass resume=<its job id>, e.g. job-3" } };
+  assert.equal(highestJobNumber([sys, { type: "model_change", note: "job-7" }]), 0);
+  assert.equal(highestJobNumber([sys, { type: "message", message: { role: "toolResult", content: [{ type: "text", text: "[oxy-jobs] job-2 done" }] } }]), 2);
+  assert.equal(highestJobNumber([{ type: "message", message: { role: "user", content: "job-5" } }, { type: "custom_message", content: "job-6" }, { type: "message", message: { role: "assistant", content: [{ type: "text", text: "job-4" }] } }]), 6);
+  // 너무 긴 숫자는 번호가 아니다 (안전한 정수를 넘으면 1e+22 나 Infinity 가 id 가 된다)
+  const big = "job-" + "9".repeat(30);
+  assert.equal(highestJobNumber([{ type: "message", message: { role: "user", content: `${big} and job-3` } }]), 3);
+  const dir = nfs.mkdtempSync(join(osTmpdir(), "oxy-skip-"));
+  try {
+    const mgr = new JobManager(join(dir, "jobs"), { maxBash: 1, maxAgents: 1 });
+    mgr.skipTo(7);
+    assert.equal(mgr.create("agent", "a", false).id, "job-8");
+    mgr.skipTo(3);
+    assert.equal(mgr.create("agent", "a", false).id, "job-9", "작은 값으로는 되돌아가지 않는다");
+    mgr.skipTo(1e22); mgr.skipTo(Infinity); mgr.skipTo(NaN);
+    assert.equal(mgr.create("agent", "a", false).id, "job-10", "안전하지 않은 값은 무시한다");
+  } finally { nfs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("subagent: 슬롯을 기다리는 동안 중단하면 Job 이 멈추고 자식은 뜨지 않는다 (슬롯이 나도)", async () => {
+  const f = await fakeChild();
+  try {
+    f.mgr.agentSlots.limit = 1;
+    const hold = f.mgr.create("agent", "scout: hold", false, { agent: "scout", task: "hold" });
+    const holding = f.run(hold, "HANG");
+    for (let i = 0; i < 100 && hold.state !== "running"; i++) await new Promise((r) => setTimeout(r, 50));
+    const ac = new AbortController();
+    const waiting = f.mgr.create("agent", "scout: wait", false, { agent: "scout", task: "wait" });
+    const queued = f.run(waiting, "SECOND", { signal: ac.signal, slots: f.mgr.agentSlots });
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(waiting.state, "queued");
+    ac.abort();
+    const t0 = Date.now();
+    await queued;                                          // 슬롯이 나기를 기다리지 않고 끝난다
+    assert.ok(Date.now() - t0 < 1000);
+    assert.equal(waiting.state, "stopped");
+    assert.equal(waiting.result, "(stopped before it started)", "뜨기 전에 멈춘 Job 의 결과 글");
+    assert.equal(f.mgr.agentSlots.waiting, 0, "기다림 줄에서도 빠진다");
+    f.mgr.stop(hold.id);
+    await holding;
+    assert.equal(f.calls().length, 1, "기다리던 Job 의 자식은 뜨지 않았다");
+  } finally { f.done(); }
+});
+
+test("subagent: 중단은 vLLM 혼잡 대기도 곧 끝낸다 (자식은 뜨지 않는다)", async () => {
+  const http = await import("node:http");
+  const srv = http.createServer((_q, res) => { res.writeHead(200, { "content-type": "text/plain" }); res.end('vllm:num_requests_waiting{m="x"} 1\nvllm:kv_cache_usage_perc{m="x"} 0.3\n'); });
+  await new Promise<void>((ok) => srv.listen(0, "127.0.0.1", ok));
+  const f = await fakeChild();
+  const prev = process.env.OXY_VLLM_METRICS;
+  process.env.OXY_VLLM_METRICS = "on";
+  try {
+    const job = f.mgr.create("agent", "scout: a", false, { agent: "scout", task: "a" });
+    const ac = new AbortController();
+    const t0 = Date.now();
+    const p = f.run(job, "a", { signal: ac.signal, metricsBaseUrl: `http://127.0.0.1:${(srv.address() as any).port}/v1` });
+    setTimeout(() => ac.abort(), 300);
+    await p;
+    assert.ok(Date.now() - t0 < 1500, `${Date.now() - t0}ms`);
+    assert.equal(job.state, "stopped");
+    assert.equal(f.calls().length, 0);
+  } finally { if (prev === undefined) delete process.env.OXY_VLLM_METRICS; else process.env.OXY_VLLM_METRICS = prev; srv.close(); f.done(); }
+});
+
+test("이어서 시키기: 슬롯을 기다리는 중에 멈춘 Job 은 슬롯이 나도 뜨지 않는다", async () => {
+  const f = await fakeChild();
+  try {
+    const { sessionDirFor } = await import("../agent/extensions/oxy-jobs/resume.ts");
+    const j1 = f.mgr.create("agent", "scout: a", false, { agent: "scout", task: "a" });
+    j1.session = { id: j1.id, dir: sessionDirFor(f.mgr.runDir, j1.id), cwd: f.dir };
+    await f.run(j1, "first", { session: { id: j1.id, dir: j1.session.dir } });
+    const hold = f.mgr.create("agent", "scout: hold", false, { agent: "scout", task: "hold" });
+    f.mgr.agentSlots.limit = 1;
+    const holding = f.run(hold, "HANG");
+    for (let i = 0; i < 100 && hold.state !== "running"; i++) await new Promise((r) => setTimeout(r, 50));
+    const j2 = f.mgr.create("agent", "scout: b", false, { agent: "scout", task: "b", resumes: j1.id });
+    j2.session = { ...j1.session };
+    const queued = f.run(j2, "second", { session: { id: j2.session.id, dir: j2.session.dir } });
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(j2.state, "queued");
+    assert.equal(f.mgr.stop(j2.id), true);
+    f.mgr.stop(hold.id);
+    await holding; await queued;
+    assert.equal(j2.state, "stopped");
+    assert.equal(f.calls().length, 2, "첫 Job 과 붙잡은 Job 뿐, 멈춘 Job 은 뜨지 않았다");
+  } finally { f.done(); }
+});
+
+test("subagent: 실행 중 예외가 나도 이미 멈춘 Job 을 failed 로 덮어쓰지 않는다", async () => {
+  const f = await fakeChild();
+  try {
+    const job = f.mgr.create("agent", "scout: a", false, { agent: "scout", task: "a" });
+    const session = { id: "job-1", get dir(): string { f.mgr.stop(job.id); throw new Error("boom"); } };
+    await f.run(job, "a", { session });
+    assert.equal(job.state, "stopped");
+  } finally { f.done(); }
 });

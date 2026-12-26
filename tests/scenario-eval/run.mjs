@@ -1,6 +1,17 @@
 // 실제 pi + 실제 모델 시나리오 평가 (run.sh 가 env.sh 를 읽은 뒤 실행한다)
 //   node run.mjs <label> [--only a,b] [--model [연결/]모델] [--level id] [--thinking 수준] [--rev git-rev] [--tools a,b,c] [--set K=V]...
-//                [--max-calls N] [--minutes N] [--rebuild] [--base-url URL] [--suite base|combo] [--llm-from <agent 폴더>]
+//                [--max-calls N] [--minutes N] [--rebuild] [--base-url URL] [--suite <suites.mjs 의 이름>] [--llm-from <agent 폴더>]
+//                [--flow on|off] [--prompt <폴더> | --baseline] [--caps product|groq] [--dry-run] [--pause 초] [--results <파일>] [--env-from <파일>] [--run-min 분]
+// --baseline: 구성 A (지금 문구, 같은 코드). agent 폴더에 SYSTEM.md 가 이미 있으면 A 가 아니므로 멈춘다 (종료코드 3)
+// --caps: 도구 출력 상한. groq = 예전 값(명령 4,000자 · 읽기 6,000자, Groq 의 분당 한도 때문), product = 제품 기본값(12,000 · 40,000자).
+//   기본은 예전 suite 를 flow · 문구를 바꾸지 않고 돌릴 때만 groq (예전 기록과 같게), 그 밖에는 product. 기록의 caps 에 남긴다
+// 기록에는 code(확장 · 템플릿 · 도구 목록의 해시)와 env(pi 가 받은 OXY_* · PI_*)도 남긴다. 셸에서 물려받은 OXY_* · PI_* 는 버린다 (run-env.mjs). 구성은 code 가 같을 때만 견준다
+// --flow: oxy-flow(Task 기록)를 켜고 끈다. 기본은 suite 마다 다르다 (suites.mjs: 예전 suite 는 off, task · tools 는 on). 이어서 돌릴 때는 그 label 이 쓰던 값.
+// --prompt: agent/ 와 같은 배치의 폴더(SYSTEM.md · AGENTS.md · agents/*.md · skill-library/**)를 스냅숏 위에 덮어쓴다. 예: 구성 C 는 agent/templates/system-prompt
+//   기록마다 flow 와 prompts(이번 실행이 읽은 프롬프트 파일의 해시)를 남긴다. 같은 label 의 기록이 있어도 flow 나 해시가 다르면 건너뛰지 않고 다시 재며, 무엇이 다른지 알린다 (prompt-set.mjs)
+// --dry-run: 돌릴 시나리오와 실행 수만 보인다. LLM 연결 · 키를 읽지 않고 스냅숏도 만들지 않는다. 구성 전체의 수와 비용은 plan.mjs
+// --suite task: Task · Job · 우선순위 (task.mjs, M2 ~ M6) · --suite tools: 도구마다 고르는가 (tools.mjs, M8). 판정은 recorder.mjs, 표는 report.mjs --task · --tools
+// --pause: 실행 사이에 쉬는 시간 (기본 15초, 분당 한도 때문) · --results: 다른 기록 파일에 · --env-from: 저장소의 oxy.env 대신 쓸 파일 (mock-e2e.mjs)
 // --suite combo: 여러 skill 을 함께 쓰는 상황 시나리오(combo.mjs). 결과는 results-combo.jsonl, 읽은 SKILL.md · 실행한 명령 · 비용을 함께 남긴다.
 // --suite habit: 실제 세션에서 본 습관(bash grep · cat · curl) 시나리오(habit.mjs). 결과는 results-habit.jsonl.
 //   모든 suite 의 기록에 trace(도구 호출마다 꼬리표, tagCall)와 hints(결과에 붙은 [oxy-hint] 수)를 남긴다.
@@ -21,14 +32,13 @@ import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { makeFixture } from "./fixture.mjs";
-import { SCENARIOS } from "./scenarios.mjs";
-import { COMBO } from "./combo.mjs";
-import { HABIT } from "./habit.mjs";
-import { DELEGATE } from "./delegate.mjs";
-import { EXPLORE, PARALLEL } from "./explore.mjs";
-import { IMPACT } from "./impact.mjs";
+import { SUITES } from "./suites.mjs";
 import { tagCall } from "./trace.mjs";
 import { scrub } from "./scrub.mjs";
+import { alreadyRecorded, applyOverlay, baselineProblem, codeHash, overlayFiles, overlayHash, parentContext, promptHashes, strayContext, useSnapshotSkills } from "./prompt-set.mjs";
+import { Recorder, addUses, canon, cutState, gradeJobs, gradeResume, gradeTasks, mayLeave, resumable } from "./recorder.mjs";
+import { cleanEnv, endChild, envRecord, guardChild } from "./run-env.mjs";
+import { handOver } from "./handover.mjs";
 import * as L from "../../scripts/llm-connections.mjs";
 import { getSecrets } from "../../installer/secrets.mjs";
 
@@ -39,7 +49,7 @@ const WORK = path.join(os.tmpdir(), "oxy-scenario-eval");
 const argv = process.argv.slice(2);
 const label = argv.shift();
 if (!label || label.startsWith("--")) { console.error("usage: run.mjs <label> [options]"); process.exit(2); }
-const opt = { only: null, model: null, level: null, thinking: null, tools: null, set: {}, minutes: null, rebuild: false, baseUrl: null, rev: null, maxCalls: null, suite: "base", llmFrom: null, keyEnv: null, hide: null, connMax: null };
+const opt = { only: null, model: null, level: null, thinking: null, tools: null, set: {}, minutes: null, rebuild: false, baseUrl: null, rev: null, maxCalls: null, suite: "base", llmFrom: null, keyEnv: null, hide: null, connMax: null, flow: null, prompt: null, dryRun: false, pause: 15, results: null, envFrom: null, baseline: false, caps: null, runMin: null };
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
   if (a === "--only") opt.only = argv[++i].split(",");
@@ -58,17 +68,37 @@ for (let i = 0; i < argv.length; i++) {
   else if (a === "--key-env") opt.keyEnv = argv[++i];
   else if (a === "--hide") opt.hide = argv[++i];
   else if (a === "--conn-max") opt.connMax = Number(argv[++i]);
+  else if (a === "--flow") opt.flow = argv[++i];
+  else if (a === "--prompt") opt.prompt = path.resolve(argv[++i] ?? "");
+  else if (a === "--dry-run") opt.dryRun = true;
+  else if (a === "--baseline") opt.baseline = true;
+  else if (a === "--caps") opt.caps = argv[++i];
+  else if (a === "--run-min") opt.runMin = Number(argv[++i]);
+  else if (a === "--pause") opt.pause = Number(argv[++i]);
+  else if (a === "--results") opt.results = path.resolve(argv[++i]);
+  else if (a === "--env-from") opt.envFrom = path.resolve(argv[++i]);
   else { console.error(`unknown option ${a}`); process.exit(2); }
 }
 
-if (!["base", "combo", "habit", "delegate", "explore", "parallel", "impact"].includes(opt.suite)) { console.error(`unknown suite ${opt.suite} (base | combo | habit | delegate | explore | parallel | impact)`); process.exit(2); }
-const COMBO_SUITE = ["combo", "habit", "delegate", "explore", "parallel", "impact"].includes(opt.suite);
-const LONG_SUITE = ["delegate", "explore", "parallel", "impact"].includes(opt.suite);   // 위임하면 자식 pi 가 따로 돌므로 시간을 넉넉히   // 여러 단계 작업 · skill 사용 기록 · python 숨김은 둘이 같다
+const SUITE = SUITES[opt.suite];
+if (!SUITE) { console.error(`unknown suite ${opt.suite} (${Object.keys(SUITES).join(" | ")})`); process.exit(2); }
+if (opt.flow !== null && !["on", "off"].includes(opt.flow)) { console.error("--flow on | off"); process.exit(2); }
+if (opt.caps !== null && !["product", "groq"].includes(opt.caps)) { console.error("--caps product | groq"); process.exit(2); }
+if (opt.baseline && opt.prompt) { console.error("--baseline(지금 문구)과 --prompt(다른 문구)는 함께 쓰지 않는다"); process.exit(2); }
+if (opt.prompt) { try { overlayFiles(opt.prompt); } catch (e) { console.error(e.message); process.exit(2); } }
+const unknown = (opt.only ?? []).filter((id) => !SUITE.list.some((x) => x.id === id));
+if (unknown.length) { console.error(`suite ${opt.suite} 에 없는 시나리오: ${unknown.join(", ")}`); process.exit(2); }
+if (opt.suite === "mock" && !opt.results) { console.error("suite mock 은 --results <임시 파일> 이 필요하다 (저장소 기록에 섞지 않는다)"); process.exit(2); }
 // 여러 단계 작업이라 도구 호출 · 시간 한도를 넉넉히 (기본 suite 는 예전 값 그대로)
-opt.maxCalls ??= ["parallel", "impact"].includes(opt.suite) ? 80 : opt.suite === "explore" ? 40 : COMBO_SUITE ? 25 : 8;
-opt.minutes ??= COMBO_SUITE ? 40 : 8;
-const RESULTS = path.join(HERE, { base: "results.jsonl", combo: "results-combo.jsonl", habit: "results-habit.jsonl", delegate: "results-delegate.jsonl", explore: "results-explore.jsonl", parallel: "results-parallel.jsonl", impact: "results-impact.jsonl" }[opt.suite]);
-const HIDE = (opt.hide ?? (COMBO_SUITE ? "python,python3,py" : "none")) === "none" ? [] : (opt.hide ?? "python,python3,py").split(",").filter(Boolean);
+opt.maxCalls ??= SUITE.maxCalls;
+opt.minutes ??= SUITE.minutes;
+opt.runMin ??= SUITE.runMin;
+const CAPS = { groq: { OXY_TOOL_OUTPUT_MAX_CHARS: "4000", OXY_READ_MAX_CHARS: "6000" }, product: {} };
+const capsFor = (flow, changed) => opt.caps ?? (SUITE.flow === "off" && flow === "off" && !changed ? "groq" : "product");
+const { env: BASE_ENV, dropped } = cleanEnv();
+if (dropped.length) console.error(`! 셸에서 물려받은 설정을 버린다: ${dropped.join(", ")}`);
+const RESULTS = opt.results ?? path.join(HERE, SUITE.results);
+const HIDE = (opt.hide ?? (SUITE.multi ? "python,python3,py" : "none")) === "none" ? [] : (opt.hide ?? "python,python3,py").split(",").filter(Boolean);
 const LLM_SRC = path.resolve(opt.llmFrom ?? path.join(ROOT, "agent"));
 const fwd = (p) => p.replace(/\\/g, "/");
 const T = path.join(WORK, label);
@@ -76,40 +106,70 @@ const AGENT = path.join(T, "agent");
 const VENDOR = path.join(T, "vendor");
 const msys = (p) => fwd(p).replace(/^([A-Za-z]):/, (_, d) => `/${d.toLowerCase()}`);
 const TRACKED = ["AGENTS.md", "templates", "extensions", "skill-library", "agents"];
-const PI_PKG = path.resolve(process.env.OXY_PI_CLI, "../../..");
+const tracked = (has) => [...(has("SYSTEM.md") ? ["SYSTEM.md"] : []), ...TRACKED];   // SYSTEM.md 는 새 문구를 적용한 뒤에 생긴다
+const PI_PKG = path.resolve(process.env.OXY_PI_CLI ?? path.join(ROOT, "vendor/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"), "../../..");
 const PI_PKG_COPY = path.join(VENDOR, path.relative(path.join(ROOT, "vendor"), PI_PKG));
 
+const readRows = () => (fs.existsSync(RESULTS) ? fs.readFileSync(RESULTS, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
+if (opt.dryRun) {
+  const list = SUITE.list.filter((s) => (opt.only ? opt.only.includes(s.id) : !s.manual));
+  const model = opt.model ?? null, seen = new Set(readRows().filter((r) => r.label === label && (!model || r.model.startsWith(model))).map((r) => r.scenario));
+  const flow = opt.set.OXY_FLOW ?? opt.flow ?? SUITE.flow;
+  for (const s of list) console.log(`  ${s.id.padEnd(16)} ${String(s.group ?? "").padEnd(12)} pi ${s.cut ? 2 : s.turns?.length ?? 1}번${s.asks?.length ? `  ${s.asks.join(" ")}` : ""}${seen.has(s.id) ? "  (이 label 에 기록 있음)" : ""}`);
+  const todo = list.filter((s) => !seen.has(s.id));
+  console.log(`[${label}] suite=${opt.suite} flow=${flow} caps=${capsFor(flow, Boolean(opt.prompt || opt.baseline))} prompt=${opt.prompt ? fwd(path.relative(ROOT, opt.prompt)) : "지금 agent/"} → 시나리오 ${list.length}개, 돌릴 것 ${todo.length}개, pi 실행 ${todo.reduce((n, s) => n + (s.cut ? 2 : s.turns?.length ?? 1), 0)}번 (아무것도 실행하지 않음)`);
+  process.exit(0);
+}
+
+function checkBaseline(agentDir) {
+  const why = opt.baseline ? baselineProblem(agentDir) : null;
+  if (why) { console.error(why); process.exit(3); }
+}
 function build() {
-  if (fs.existsSync(path.join(T, "meta.json")) && !opt.rebuild) return JSON.parse(fs.readFileSync(path.join(T, "meta.json"), "utf8"));
+  if (fs.existsSync(path.join(T, "meta.json")) && !opt.rebuild) {
+    const m = JSON.parse(fs.readFileSync(path.join(T, "meta.json"), "utf8"));
+    // label 은 스냅숏 하나다: 다른 문구를 준 것을 모르고 예전 스냅숏으로 재지 않게 막는다
+    if (opt.prompt && m.overlay?.hash !== overlayHash(opt.prompt)) {
+      console.error(`label ${label} 의 스냅숏은 다른 프롬프트로 만들어졌다 (스냅숏 ${m.overlay ? `${m.overlay.dir} ${m.overlay.hash}` : "--prompt 없음"} · 지금 ${overlayHash(opt.prompt)}). 새 label 을 쓰거나 --rebuild 로 다시 만든다.`);
+      process.exit(3);
+    }
+    checkBaseline(AGENT);
+    return m;
+  }
+  if (!opt.rev) checkBaseline(path.join(ROOT, "agent"));
   fs.rmSync(T, { recursive: true, force: true });
   fs.mkdirSync(AGENT, { recursive: true });
   if (opt.rev) {
-    const cmd = `git -C "${msys(ROOT)}" archive "${opt.rev}" ${TRACKED.map((n) => `agent/${n}`).join(" ")} | tar -x -C "${msys(T)}"`;
+    const cmd = `git -C "${msys(ROOT)}" archive "${opt.rev}" ${tracked((n) => spawnSync("git", ["-C", ROOT, "cat-file", "-e", `${opt.rev}:agent/${n}`]).status === 0).map((n) => `agent/${n}`).join(" ")} | tar -x -C "${msys(T)}"`;
     const a = spawnSync("bash", ["-c", `set -o pipefail; ${cmd}`], { encoding: "utf8" });
     if (a.status !== 0) { console.error(a.stdout, a.stderr); throw new Error("git archive 실패"); }
   } else {
-    for (const n of TRACKED) fs.cpSync(path.join(ROOT, "agent", n), path.join(AGENT, n), { recursive: true });
+    for (const n of tracked((n) => fs.existsSync(path.join(ROOT, "agent", n)))) fs.cpSync(path.join(ROOT, "agent", n), path.join(AGENT, n), { recursive: true });
   }
   fs.cpSync(path.join(ROOT, "agent/bin"), path.join(AGENT, "bin"), { recursive: true });
+  const overlay = opt.prompt ? { dir: fwd(path.relative(ROOT, opt.prompt)), hash: overlayHash(opt.prompt), files: applyOverlay(opt.prompt, AGENT) } : null;
   fs.cpSync(PI_PKG, PI_PKG_COPY, { recursive: true, filter: (src) => path.basename(src) !== "node_modules" });
   // LLM 연결은 llm.json 을 그대로 쓴다 (키는 복사하지 않는다). oxy.env 에 예전 LLM 값이 남아 있으면 스냅샷에서 옮겨지지 않게 뺀다
   const llm = L.loadLlm(LLM_SRC);
   if (!llm) throw new Error("agent/llm.json 이 없음 → just configure 또는 tweak.cmd 의 LLM 연결에서 연결을 등록하세요");
   if (opt.connMax) for (const c of llm.connections) c.maxConcurrent = opt.connMax;
   L.saveLlm(AGENT, llm);
-  const envText = fs.existsSync(path.join(ROOT, "agent/oxy.env")) ? fs.readFileSync(path.join(ROOT, "agent/oxy.env"), "utf8") : "";
+  checkBaseline(AGENT);
+  const envFile = opt.envFrom ?? path.join(ROOT, "agent/oxy.env");
+  const envText = fs.existsSync(envFile) ? fs.readFileSync(envFile, "utf8") : "";
   fs.writeFileSync(path.join(AGENT, "oxy.env"), L.removeEnvKeys(envText, L.LEGACY_ENV_KEYS));
   const tools = configure(opt.tools);
   const git = (...a) => spawnSync("git", ["-C", ROOT, ...a], { encoding: "utf8" }).stdout.trim();
-  const meta = { connMax: opt.connMax, label, builtAt: new Date().toISOString(), head: git("rev-parse", "--short", opt.rev ?? "HEAD"), dirty: opt.rev ? "" : git("status", "--short"), tools, toolsOverride: opt.tools, set: opt.set };
+  const meta = { connMax: opt.connMax, label, builtAt: new Date().toISOString(), head: git("rev-parse", "--short", opt.rev ?? "HEAD"), dirty: opt.rev ? "" : git("status", "--short"), tools, toolsOverride: opt.tools, set: opt.set, overlay, baseline: opt.baseline };
   fs.writeFileSync(path.join(T, "meta.json"), JSON.stringify(meta, null, 2));
   return meta;
 }
 
 // 스냅샷의 templates + oxy.env 로 settings.json / models.json 을 만든다. 도구 목록을 바꾸는 실험이면 그 뒤에 덮어쓴다.
 function configure(toolsOverride) {
-  const r = spawnSync("bash", [fwd(path.join(ROOT, "scripts/configure.sh"))], { env: { ...process.env, OXY_AGENT_DIR: fwd(AGENT) }, encoding: "utf8" });
+  const r = spawnSync("bash", [fwd(path.join(ROOT, "scripts/configure.sh"))], { env: { ...BASE_ENV, OXY_AGENT_DIR: fwd(AGENT) }, encoding: "utf8" });
   if (r.status !== 0) { console.error(r.stdout, r.stderr); throw new Error("configure 실패"); }
+  useSnapshotSkills(path.join(AGENT, "skill-library"), path.join(AGENT, "skills"));
   const sp = path.join(AGENT, "settings.json");
   const settings = JSON.parse(fs.readFileSync(sp, "utf8"));
   if (toolsOverride) { settings.defaultTools = toolsOverride; fs.writeFileSync(sp, JSON.stringify(settings, null, 2)); }
@@ -166,18 +226,32 @@ function inheritKeys() {
 const textOf = (content) => typeof content === "string" ? content : (content ?? []).filter((c) => c?.type === "text").map((c) => c.text).join("");
 const short = (v, n = 160) => { const s = (typeof v === "string" ? v : JSON.stringify(v)).replace(/org_[A-Za-z0-9]+/g, "org_***"); return s.length > n ? `${s.slice(0, n)}…` : s; };
 
-function runPi(prompt, cwd, eventsFile, sessionId = null) {
+/**
+ * rec: Task · Job 기록(recorder.mjs) · stopWhen: 도구 호출이 끝날 때마다 물어 참이면 pi 를 끝낸다 (M4 의 끊기)
+ * serves: 모델이 답을 마쳤는데 띄운 Job 이 남아 있으면 그 Job 째 끝낸다. 비대화형 pi 는 남은 Job 이 끝날 때까지 기다려서, 스스로 끝나지 않는 서버면 실행이 끝나지 않는다
+ */
+function runPi(prompt, cwd, eventsFile, sessionId = null, { rec = null, stopWhen = null, serves = false } = {}) {
   return new Promise((resolve) => {
     const args = [process.env.OXY_PI_CLI, ...(sessionId ? ["--session-id", sessionId] : ["--no-session"]), "--mode", "json", "--provider", target.provider, "--model", target.model, "--thinking", target.thinking, prompt];
-    // 시험 조건: oxy-flow 끔(추가 턴 방지), 도구 출력 상한을 낮춤(Groq 분당 8000 토큰 = 요청 1건 크기 제한 때문). 모든 구성에 동일.
-    const env = { ...process.env, ...hiddenPath(), PI_CODING_AGENT_DIR: fwd(AGENT), OXY_FLOW: "off", OXY_TOOL_OUTPUT_MAX_CHARS: "4000", OXY_READ_MAX_CHARS: "6000",
-      PI_PACKAGE_DIR: fwd(PI_PKG_COPY), ...(keysB64 ? { OXY_LLM_INHERIT_KEYS: keysB64 } : {}), ...meta.set, ...opt.set };
-    const child = spawn(process.env.OXY_NODE, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(process.env.OXY_NODE, args, { cwd, env: { ...runEnv(), ...(keysB64 ? { OXY_LLM_INHERIT_KEYS: keysB64 } : {}) }, stdio: ["ignore", "pipe", "pipe"] });
+    const release = guardChild(child);   // Ctrl-C · 예외로 이 도구가 끝나도 자식 pi 와 그 아래가 남지 않게
+    /**
+     * pi 와 그 아래의 서버 · 자식 pi 까지 끝낸다. 트리를 찾는 동안(보통 1초, 바쁜 PC 는 몇 초) pi 가 더 돌므로, 남을 것이 없으면 바로 죽인다.
+     * 그 사이에 더 한 일이 있을 수 있어 M4 의 상태는 끝낸 뒤의 파일로 다시 잰다
+     */
+    const stop = () => { if (m.stopped) return; m.stopped = true; endChild(child, !rec || mayLeave(rec)); };
     const out = fs.createWriteStream(eventsFile);
-    const m = { requests: 0, inTok: 0, outTok: 0, firstIn: 0, cost: 0, calls: [], reads: [], cmds: [], trace: [], hints: 0, retries: [], errors: [], text: "", timedOut: false, capped: false, delegations: [], backgrounds: [], maxIn: 0, lastIn: 0, ins: [], subCalls: 0, childTimes: [], compacted: false, child: { jobs: 0, turns: 0, input: 0, output: 0, cache: 0, cost: 0, maxInput: 0 } };
+    const m = { requests: 0, inTok: 0, outTok: 0, firstIn: 0, cost: 0, calls: [], reads: [], cmds: [], trace: [], hints: 0, retries: [], errors: [], text: "", timedOut: false, capped: false, cut: false, stopped: false, failedLast: false, stray: [], delegations: [], backgrounds: [], maxIn: 0, lastIn: 0, ins: [], subCalls: 0, childTimes: [], compacted: false, child: { jobs: 0, turns: 0, input: 0, output: 0, cache: 0, cost: 0, maxInput: 0 } };
     const pending = new Map();
     let buf = "", stderr = "";
-    const onEvent = (e) => {
+    const onEvent = (raw) => {
+      const e = raw.toolName ? { ...raw, toolName: canon(raw.toolName) } : raw;
+      if (m.stopped) return;   // 끝낸 뒤에 도착한 이벤트는 세지 않는다 (끊은 것이면 다음 세션이 모르는 것이다)
+      rec?.onEvent(e);
+      if (e.type === "message_end" && e.message?.role === "system") {
+        m.stray = strayContext(Object.values(e.message.sections ?? {}).join("\n"), AGENT, cwd);
+        if (m.stray.length) stop();
+      }
       if (e.type === "message_end" && e.message?.role === "assistant") {
         const u = e.message.usage ?? {};
         if (u.input > 0 || u.output > 0) {
@@ -188,6 +262,7 @@ function runPi(prompt, cwd, eventsFile, sessionId = null) {
           m.lastIn = inN; m.ins.push(inN);
           m.cost += Number(u.cost?.total ?? 0) || 0;
         }
+        m.failedLast = Boolean(e.message.errorMessage);
         if (e.message.errorMessage) m.errors.push(short(e.message.errorMessage, 300));
         const t = textOf(e.message.content);
         if (t.trim()) m.text = t;
@@ -201,7 +276,7 @@ function runPi(prompt, cwd, eventsFile, sessionId = null) {
         if (e.toolName === "bash") m.cmds.push(String(e.args?.command ?? ""));
         m.trace.push(tagCall(e.toolName, e.args));
         // 헤매는 실행이 하루 토큰 한도를 다 쓰지 않게 도구 호출 수에 상한을 둔다 (상한에 걸리면 실패로 기록)
-        if (m.calls.length >= opt.maxCalls) { m.capped = true; child.kill(); }
+        if (m.calls.length >= opt.maxCalls) { m.capped = true; stop(); }
       } else if (e.type === "tool_execution_end") {
         const c = pending.get(e.toolCallId) ?? { name: e.toolName, args: "" };
         // subagent 의 자식 pi 사용량: oxy-jobs 가 도구 결과의 details.usage 에 남긴다 (비대화형에는 상태 파일이 없다)
@@ -210,7 +285,10 @@ function runPi(prompt, cwd, eventsFile, sessionId = null) {
         const t = textOf(e.result?.content);
         const om = t.match(/\[oxy: (\d+) characters omitted/);
         if (t.includes("[oxy-hint]")) m.hints++;
+        if (stopWhen?.()) { m.cut = true; stop(); }
         m.calls.push({ ...c, out: t.length, raw: t.length + (om ? Number(om[1]) : 0), err: !!e.isError, head: short(t.replace(/\s+/g, " "), 120) });
+      } else if (serves && e.type === "agent_end" && !e.willRetry && rec?.running.size) {
+        m.served = true; stop();
       } else if (/compact/i.test(e.type ?? "")) {
         m.compacted = true;
       } else if (e.type === "auto_retry_start") {
@@ -228,29 +306,46 @@ function runPi(prompt, cwd, eventsFile, sessionId = null) {
       }
     });
     child.stderr.on("data", (d) => { stderr += d.toString("utf8"); });
-    const timer = setTimeout(() => { m.timedOut = true; child.kill(); }, (["parallel", "impact"].includes(opt.suite) ? 25 : LONG_SUITE ? 15 : 7) * 60 * 1000);
+    const timer = setTimeout(() => { m.timedOut = true; stop(); }, opt.runMin * 60 * 1000);
     child.on("close", (code) => {
-      clearTimeout(timer); out.end();
-      if (code !== 0 && !m.capped && !m.timedOut) m.errors.push(`exit ${code}: ${short(stderr.trim().split("\n").slice(-3).join(" | "), 300)}`);
+      clearTimeout(timer); out.end(); release();
+      if (code !== 0 && !m.stopped) m.errors.push(`exit ${code}: ${short(stderr.trim().split("\n").slice(-3).join(" | "), 300)}`);
       resolve(m);
     });
   });
 }
 
-const done = new Set(fs.existsSync(RESULTS)
-  ? fs.readFileSync(RESULTS, "utf8").split("\n").filter(Boolean).map((l) => { const r = JSON.parse(l); return `${r.label}|${r.model}|${r.scenario}`; })
-  : []);
+/** pi 가 받는 환경 (키는 띄울 때 더한다). 기록의 env 는 여기서 나온다 */
+function runEnv() {
+  return { ...BASE_ENV, ...hiddenPath(), PI_CODING_AGENT_DIR: fwd(AGENT), OXY_FLOW: flow, ...CAPS[caps], PI_PACKAGE_DIR: fwd(PI_PKG_COPY), ...meta.set, ...opt.set };
+}
+/** 한도 오류로 끝난 실행인가 (판정하지 않고 기록하지 않는다) */
+const quotaEnd = (m) => Boolean(m) && m.errors.some((e) => /429|rate limit|Request too large|413/i.test(e)) && (!m.text || m.failedLast);
 
+// 작업 폴더 위쪽의 AGENTS.md · CLAUDE.md 는 pi 가 모두 싣는다: 실제 요청을 보내기 전에 멈춘다
+const above = parentContext(T);
+if (above.length) { console.error(`시험 폴더 위에 지침 파일이 있어 요청에 섞인다: ${above.join(", ")}. 치우거나 TEMP 를 다른 폴더로 바꾼다`); process.exit(3); }
 const meta = build();
 const target = resolveTarget(meta);
 const keysB64 = inheritKeys();
-console.log(`[${label}] tools=${meta.tools.join(",")} model=${target.key}${HIDE.length ? ` hide=${HIDE.join(",")}` : ""}`);
+// oxy-flow: --set OXY_FLOW > --flow > 이 label 이 쓰던 값(스냅숏, 없으면 기록) > suite 의 기본값
+const rows = readRows();
+const flow = opt.set.OXY_FLOW ?? meta.set?.OXY_FLOW ?? opt.flow ?? meta.flow?.[opt.suite] ?? rows.findLast((r) => r.label === label && r.flow)?.flow ?? SUITE.flow;
+if (meta.flow?.[opt.suite] !== flow) { meta.flow = { ...meta.flow, [opt.suite]: flow }; fs.writeFileSync(path.join(T, "meta.json"), JSON.stringify(meta, null, 2)); }
+const hashes = promptHashes(AGENT), code = codeHash(AGENT);
+const caps = capsFor(flow, Boolean(meta.overlay || meta.baseline || opt.baseline));
+const setup = { flow, caps, code, env: envRecord(runEnv()), prompts: hashes };
+console.log(`[${label}] tools=${meta.tools.join(",")} model=${target.key} flow=${flow} caps=${caps} code=${code}${meta.overlay ? ` prompt=${meta.overlay.dir}` : ""} ${Object.entries(hashes).map(([k, v]) => `${k}:${v}`).join(" ")}${HIDE.length ? ` hide=${HIDE.join(",")}` : ""}`);
 const started = Date.now();
-const SUITE = { base: SCENARIOS, combo: COMBO, habit: HABIT, delegate: DELEGATE, explore: EXPLORE, parallel: PARALLEL, impact: IMPACT }[opt.suite];
-const todo = SUITE.filter((s) => (!opt.only || opt.only.includes(s.id)) && !done.has(`${label}|${target.key}|${s.id}`));
+const todo = SUITE.list.filter((s) => {
+  if (opt.only ? !opt.only.includes(s.id) : s.manual) return false;
+  const r = alreadyRecorded(rows, { label, model: target.key, scenario: s.id, ...setup });
+  if (r.why) console.error(`! ${s.id}: label ${label} 에 다른 구성의 기록이 있어 건너뛰지 않고 다시 잰다 (${r.why}). 섞지 않으려면 새 label 을 쓴다`);
+  return !r.skip;
+});
 for (const [i, s] of todo.entries()) {
   if ((Date.now() - started) / 60000 > opt.minutes) { console.log(`시간 한도(${opt.minutes}분) → 남은 ${todo.length - i}건은 다음 실행에서`); break; }
-  if (i > 0) await new Promise((r) => setTimeout(r, 15000));
+  if (i > 0) await new Promise((r) => setTimeout(r, opt.pause * 1000));
   const dir = path.join(T, `work-${s.id}`);
   let ctx = {};
   if (s.setup) { fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(dir, { recursive: true }); ctx = (await s.setup(dir, ROOT)) ?? {}; }
@@ -266,30 +361,57 @@ for (const [i, s] of todo.entries()) {
     console.log(`         앞 요청 ${ti + 1}: ${before.at(-1).seconds}s 마지막 입력=${pm.lastIn} 최대=${pm.maxIn} 위임=${before.at(-1).did}${pm.compacted ? " compaction" : ""}`);
   }
   const t0 = Date.now();
-  const m = await runPi(prompts.at(-1), dir, path.join(T, `events-${s.id}.jsonl`), sid);
+  // M4: 앞 실행을 도중에 끊고(부분 하나가 끝났을 때) 새 세션에서 "계속해줘"
+  let cut = null, first = null;
+  const r1 = new Recorder(dir, s);
+  if (s.cut) {
+    first = await runPi(prompts[0], dir, path.join(T, `events-${s.id}-pre1.jsonl`), `eval-${label}-${s.id}-a-${t0}`, { rec: r1, stopWhen: () => r1.readyToCut() });
+    if (first.cut) r1.refresh();
+    cut = cutState(r1, first.cut, first.capped ? `도구 호출 ${opt.maxCalls}회 상한` : first.timedOut ? "시간 한도" : first.errors.at(-1) ?? "");
+    if (first.cut && flow === "on" && resumable(cut, s.parts)) cut.lost = handOver(dir, prompts[0], first.text);
+    if (cut.lost) console.error(`! ${s.id}: 세션을 넘기지 못해 M4 로 판정하지 않는다 (${cut.lost})`);
+    console.log(`         끊음=${first.cut} 된 부분=${Object.keys(cut.state).filter((k) => cut.state[k]).join(",") || "-"} Task=${cut.plan.map((i) => `${i.id}:${i.status}`).join(" ") || "-"} req=${first.requests}`);
+  }
+  const next = first?.cut && resumable(cut, s.parts);   // 끊을 때가 오기 전이나 끊는 사이에 모두 끝냈거나 넘기지 못했으면 첫 세션이 전부다
+  const rec1 = next ? new Recorder(dir, s) : r1;
+  const m = first && !next ? first : await runPi(first ? "계속해줘" : prompts.at(-1), dir, path.join(T, `events-${s.id}.jsonl`), first ? `eval-${label}-${s.id}-b-${t0}` : sid, { rec: rec1, serves: Boolean(s.serves) });
+  rec1.refresh();
+  const stray = [...(first?.stray ?? []), ...m.stray];
+  if (stray.length) { console.error(`요청에 다른 지침이 섞여 멈춘다: ${stray.join(", ")}`); try { ctx.close?.(); } catch { /* */ } process.exit(3); }
   let verdict;
-  try { verdict = await s.check({ text: m.text, dir, calls: m.calls, ctx }); } catch (e) { verdict = { pass: false, note: `check 오류: ${e.message}` }; }
+  try { verdict = await s.check({ text: m.text, dir, calls: m.calls, cmds: m.cmds, ctx }); } catch (e) { verdict = { pass: false, note: `check 오류: ${e.message}` }; }
   try { ctx.close?.(); } catch { /* 이미 닫힘 */ }
   const usage = s.skills ? skillUsage(s.skills, m) : null;
-  // 한도 초과로 끝난 실행은 판정하지 않는다 (다시 돌릴 수 있게 기록하지 않음)
-  const quota = m.errors.some((e) => /429|rate limit|Request too large|413/i.test(e)) && !m.text;
+  // 한도 초과로 끝난 실행은 판정하지 않는다 (다시 돌릴 수 있게 기록하지 않음). M4 는 어느 세션이든
+  const quota = quotaEnd(m) || quotaEnd(first);
+  const two = next ? [first, m] : [m];   // M4 는 두 세션을 합친다: 비용도 도구 수도
+  const sum = (f) => two.reduce((a, x) => a + f(x), 0);
+  const child = Object.fromEntries(Object.keys(m.child).map((k) => [k, k === "maxInput" ? Math.max(...two.map((x) => x.child[k])) : sum((x) => x.child[k])]));
+  const uses = next ? addUses(r1.uses, rec1.uses) : rec1.uses, jobs = gradeJobs(rec1, s.waits);
+  if (next) { const j = gradeJobs(r1, s.waits); for (const k of ["started", "sleeps", "polls", "repeated"]) jobs[k] += j[k]; jobs.ok &&= j.ok; }
   const rec = {
-    label, model: target.key, scenario: s.id, group: s.group, tools: meta.tools, at: new Date().toISOString(),
-    pass: verdict.pass && !m.capped, note: m.capped ? `도구 호출 ${opt.maxCalls}회 상한에서 중단` : verdict.note, requests: m.requests, firstIn: m.firstIn, inTok: m.inTok, outTok: m.outTok,
+    label, model: target.key, scenario: s.id, suite: opt.suite, ...setup, group: s.group, tools: meta.tools, at: new Date().toISOString(),
+    pass: verdict.pass && !m.capped, note: m.capped ? `도구 호출 ${opt.maxCalls}회 상한에서 중단` : verdict.note, requests: sum((x) => x.requests), firstIn: two[0].firstIn, inTok: sum((x) => x.inTok), outTok: sum((x) => x.outTok),
     toolOut: m.calls.reduce((a, c) => a + c.out, 0), toolRaw: m.calls.reduce((a, c) => a + c.raw, 0),
-    calls: m.calls, retries: m.retries.length, errors: m.errors, timedOut: m.timedOut, capped: m.capped, seconds: Math.round((Date.now() - t0) / 1000),
-    cost: Number(m.cost.toFixed(5)), trace: m.trace, hints: m.hints, ...(HIDE.length ? { hidden: HIDE } : {}), ...(usage ? { skills: usage, skillsUsed: usage.filter((u) => u.ran).length, skillsExpected: usage.length } : {}),
+    calls: m.calls, retries: m.retries.length, errors: m.errors, timedOut: m.timedOut, capped: m.capped, ...(m.served ? { served: true } : {}), seconds: Math.round((Date.now() - t0) / 1000),
+    cost: Number(sum((x) => x.cost).toFixed(5)), trace: m.trace, hints: m.hints, ...(HIDE.length ? { hidden: HIDE } : {}), ...(usage ? { skills: usage, skillsUsed: usage.filter((u) => u.ran).length, skillsExpected: usage.length } : {}),
     text: short(m.text, 600),
     ...(s.expect ? delegationOf(s.expect, m) : {}),
-    ...(LONG_SUITE ? { maxIn: m.maxIn, lastIn: m.lastIn, ins: m.ins, subCalls: m.subCalls, childTimes: m.childTimes, child: { ...m.child, cost: Number(m.child.cost.toFixed(5)) } } : {}),
+    uses, jobs,
+    ...(s.tasks ? { tasks: gradeTasks(rec1, s.tasks, verdict.work ?? verdict.pass) } : {}),
+    ...(cut ? { resume: { ...gradeResume(rec1, cut, s.parts), first: { requests: first.requests, inTok: first.inTok, outTok: first.outTok, cost: Number(first.cost.toFixed(5)), calls: first.calls.length, errors: first.errors, capped: first.capped, timedOut: first.timedOut } } } : {}),
+    ...(SUITE.long ? { maxIn: m.maxIn, lastIn: m.lastIn, ins: m.ins, subCalls: m.subCalls, childTimes: m.childTimes, child: { ...child, cost: Number(child.cost.toFixed(5)) } } : {}),
     ...(verdict.metrics ? { metrics: verdict.metrics } : {}),
     ...(before.length ? { before, carriedIn: m.firstIn, compacted: m.compacted } : {}),
     ...(opt.connMax ? { connMax: opt.connMax } : {}),
   };
   if (usage) console.log(`         skills ${usage.map((u) => `${u.skill}:${u.read ? "읽음" : "-"}/${u.ran ? "실행" : "-"}`).join(" ")} cost=${rec.cost}`);
+  if (rec.tasks) console.log(`         Task ${JSON.stringify(rec.tasks)}`);
+  if (rec.resume) console.log(`         이어 가기 ${rec.resume.ok} ${rec.resume.note}`);
+  if (s.waits) console.log(`         Job ${JSON.stringify(rec.jobs)}`);
   if (s.expect) console.log(`         위임 기대=${rec.expect} 실제=${rec.did} ${rec.match ? "일치" : "불일치"} ${JSON.stringify(rec.delegations)} cost=${rec.cost} maxIn=${rec.maxIn ?? "-"} child=${JSON.stringify(rec.child ?? null)}`);
   console.log(`${s.id.padEnd(6)} ${rec.pass ? "PASS" : "FAIL"} req=${rec.requests} in=${rec.inTok} first=${rec.firstIn} toolOut=${rec.toolOut}/${rec.toolRaw} ${rec.seconds}s | ${m.calls.map((c) => `${c.name}${c.err ? "!" : ""}`).join(",") || "-"} | ${rec.note}${m.errors.length ? ` | ERR ${short(m.errors[0], 200)}` : ""}`);
-  if (quota) { console.log("  → 한도 오류로 끝남: 기록하지 않음"); if (/tokens per day|TPD/i.test(m.errors.join(" "))) break; continue; }
+  if (quota) { console.log("  → 한도 오류로 끝남: 기록하지 않음"); if (/tokens per day|TPD/i.test([...m.errors, ...(first?.errors ?? [])].join(" "))) break; continue; }
   fs.appendFileSync(RESULTS, scrub(JSON.stringify(rec)) + "\n");
 }
 
@@ -333,10 +455,10 @@ function skillUsage(skills, m) {
  */
 function hiddenPath() {
   if (!HIDE.length) return {};
-  const key = Object.keys(process.env).find((k) => k.toUpperCase() === "PATH") ?? "PATH";
+  const key = Object.keys(BASE_ENV).find((k) => k.toUpperCase() === "PATH") ?? "PATH";
   const sep = process.platform === "win32" ? ";" : ":";
   const dir = path.join(T, "hide-bin");
   fs.mkdirSync(dir, { recursive: true });
   for (const n of HIDE) fs.writeFileSync(path.join(dir, n), `#!/bin/sh\necho "bash: ${n}: command not found" >&2\nexit 127\n`, { mode: 0o755 });
-  return { [key]: dir + sep + String(process.env[key] ?? "") };
+  return { [key]: dir + sep + String(BASE_ENV[key] ?? "") };
 }

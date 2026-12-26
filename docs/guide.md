@@ -49,13 +49,13 @@ npm 패키지(pi, dbhub)는 `manifest/<이름>-package-lock.json` 으로 고정�
   - graphin: 아직 Windows 릴리스가 없어 fetch 대상이 아니다. 직접 빌드한 `graphin.exe` 를 `vendor/graphin/` 에 넣으면(의미 검색은 `models/`, `onnxruntime.dll` 도 함께) configure·설치 TUI 가 `agent/mcp.json` 에 `--workspace . --offline` 으로 등록하고 skill 을 켠다. MCP 서버는 pi 를 실행한 폴더를 작업 폴더로 받는다.
 - usql 의 Oracle 드라이버는 순수 Go 라 Oracle Instant Client 가 필요 없다. SQLcl 은 Oracle 전용 기능(`info`, `ddl` 등)이 필요할 때 추가한다.
 
-전제: 폐쇄망 PC에 **Git for Windows** 가 설치되어 있어야 한다. **Java 17 이상**은 SQLcl 을 쓸 때만 필요하다. 선택 도구 `ast-grep`, `hurl`, `obscura` 는 **Microsoft Visual C++ 2015-2022 재배포 패키지(x64)** 가 필요하다.
+전제: 폐쇄망 PC에 **Git for Windows** 가 설치되어 있어야 한다. **Java 17 이상**은 SQLcl 을 쓸 때만 필요하다. `ast-grep`(필수), 선택 도구 `hurl`, `obscura` 는 **Microsoft Visual C++ 2015-2022 재배포 패키지(x64)** 가 필요하다.
 
 ### 구성요소 원칙
 
 - 저장소에는 바이너리를 넣지 않는다. URL·버전·sha256 만 고정하고, 각 사용자가 공식 배포처에서 직접 받는다.
-- `role=required`: 하네스 동작에 필요한 것. fetch 선택 화면에서 **기본 체크(해제 불가)**, 번들링할 때 없으면 실패한다.
-- `role=optional`: 사용자가 필요한 것만 고른다. 반입하지 않으면 verify 는 WARN 으로 알리고 해당 skill 만 쓸 수 없다. `ast-grep` · `hurl` · `obscura` 를 설치했는데 VC++ 런타임이 없으면 DLL 이름과 함께 FAIL 로 알린다.
+- `role=required`: 하네스 동작에 필요한 것 (node, pi, fd, rg, jq, ast-grep). fetch 선택 화면에서 **기본 체크(해제 불가)**, 번들링할 때 없으면 실패한다.
+- `role=optional`: 사용자가 필요한 것만 고른다. 반입하지 않으면 verify 는 WARN 으로 알리고 해당 skill 만 쓸 수 없다. `hurl` · `obscura` 를 설치했는데 VC++ 런타임이 없으면 DLL 이름과 함께 FAIL 로 알린다.
 - 오픈소스가 아닌 라이선스(SQLcl, Chrome for Testing)는 고를 때 약관을 보여 주고 동의를 받는다. 만든 번들은 본인 반입용이다.
 - 다른 런타임에 의존하는 도구(예: agent-browser 의 브라우저)는 설치 TUI 에서 **여러 선택지를 보여 주고, 호환성이 가장 검증된 것에 (추천)** 을 붙인다.
 - 새 바이너리를 추가할 때도 같은 기준을 따른다 (`installer/components.mjs` 의 CATALOG 에 설명·확인 파일 추가).
@@ -110,8 +110,9 @@ zip 을 푼 폴더의 **`install.cmd` 를 더블클릭**하면 설치 TUI 가 �
 - 방향키·Enter·Space 로 조작하고, **Esc 는 이전 단계**로 돌아간다. `?` 는 지금 화면의 도움말이다.
 - 설치 후 다시 실행하면 **다시 설정 / 상태 점검 / 업데이트 / 제거** 메뉴가 나온다.
   - 업데이트할 때 `agent/oxy.env` 는 유지된다.
+  - 업데이트는 모델이 읽는 글(`agent/SYSTEM.md` · `AGENTS.md` · `agents/*.md`)을 덮어쓰기 전에 `agent/prompt-snapshots/` 에 남긴다. [프롬프트 스냅숏](#프롬프트-스냅숏) 참고.
   - 제거할 때 `oxy.env` 는 `%APPDATA%\oxygen-pi\oxy.env.bak` 으로 백업된다.
-- 선택 구성요소를 설치하지 않으면 verify 는 FAIL 이 아니라 WARN 으로 표시한다(설치한 도구에 VC++ 런타임이 없으면 DLL 이름과 함께 FAIL). 나중에 `tweak.cmd` 에서 추가할 수 있다.
+- 선택 구성요소를 설치하지 않으면 verify 는 FAIL 이 아니라 WARN 으로 표시한다(설치한 도구에 VC++ 런타임이 없으면 DLL 이름과 함께 FAIL. 필수 도구 ast-grep 은 파일이 없으면 FAIL, VC++ 런타임이 없으면 DLL 이름과 함께 WARN). 나중에 `tweak.cmd` 에서 추가할 수 있다.
 - 설치 기록은 `%APPDATA%\oxygen-pi\install.json` 에 남는다.
 - 화면은 `bin/oxy-tui.exe` 가 그린다. 진짜 콘솔이 아닌 환경(파이프 입력, winpty 없는 mintty)이거나 `oxy-tui.exe` 가 없으면
   번호를 입력하는 **줄 입력 모드**로 동작한다. 할 수 있는 일은 같다 (`OXY_TUI=line` 으로 강제할 수 있다).
@@ -234,7 +235,7 @@ Groq 무료 등급은 분당 입력 7,000 · 출력 1,000 토큰이라, 하네�
 - `PI_CODING_AGENT_DIR=agent/` : 설정·세션·skill 이 모두 하네스 안에 있음 (`~/.pi` 미사용)
 - `agent/bin/{fd,rg}.exe` : pi 가 GitHub 에서 자동 다운로드하지 않도록 미리 배치
 - `AGENT_BROWSER_EXECUTABLE_PATH` : agent-browser 가 브라우저를 내려받지 않도록, 설치할 때 고른 브라우저(`OXY_BROWSER`)를 지정
-- `npm_config_offline=true`
+- `npm_config_offline=true`: `oxy.env` 에 직접 적어도 소용없다. `env.sh` 가 `oxy.env` 를 읽은 뒤 `OXY_NETWORK` 로 다시 정한다 (`open` 이면 `false`)
 
 ## 디렉터리
 
@@ -258,13 +259,53 @@ agent/                 PI_CODING_AGENT_DIR
   skill-library/       skill 원본 (설치된 구성요소의 것만 skills/ 로 켜짐)
 ```
 
+## 프롬프트 스냅숏
+
+업데이트가 모델이 읽는 글을 덮어써서 사용자가 고친 내용이 사라지지 않도록, 바꾸기 전에 `agent/prompt-snapshots/<UTC 시각>/` 에 남긴다
+(설계: [시스템 프롬프트 명세](system-prompt-spec.md) §3). 대상은 `agent/SYSTEM.md` · `agent/AGENTS.md` · `agent/agents/*.md` 이고 최근 5개만 남긴다 (붙잡은 것은 지우지 않는다).
+스냅숏 폴더는 번들 zip 과 설치 복사에 들어가지 않는다.
+
+| 파일의 상태 | 업데이트가 하는 일 |
+| --- | --- |
+| 배포한 그대로 | 스냅숏을 남기고 새 버전으로 바꾼다 |
+| 사용자가 고침 | **그대로 둔다.** 새 버전은 스냅숏의 `incoming/` 에 넣는다 |
+| 사용자가 지움 | 되살리지 않는다 (새 버전은 `incoming/` 에) |
+| 사용자가 더한 역할 파일 | 건드리지 않는다 |
+| 새 버전에서 빠진 배포 파일 | 고치지 않았으면 지운다 (스냅숏에 남는다). 고쳤으면 둔다 |
+| `AGENTS.md` | 번들에 `SYSTEM.md` 가 들어간 뒤 새 틀로 **한 번** 바꾸고, 그 뒤로는 이 PC 의 파일이라 늘 그대로 둔다 |
+| 기록이 없는 예전 설치 | 고쳤는지 알 수 없으므로 **한 번만** 지금 파일을 스냅숏에 남기고 새 버전으로 바꾼다 |
+
+"배포한 그대로" 는 설치 · 업데이트가 `agent/prompt-snapshots/state.json` 에 남긴 배포본 해시로 판단한다 (줄 끝 문자와 `AGENTS.md` 의 네트워크 줄은 보지 않는다).
+번들 폴더에 직접 설치한 경우(복사 없음)는 지금 파일을 배포본으로 기록만 하고 바꾸지 않는다.
+
+```bash
+just prompts list                          # 스냅숏 목록 (최근 것부터). just 가 없으면 node installer/prompt-snapshots.mjs list
+just prompts diff [<id>] [<파일>]           # 스냅숏(기본: 가장 최근)과 지금 파일의 차이. --incoming 은 스냅숏에 넣어 둔 새 버전과 비교
+just prompts hold <id> <파일>               # 한 파일을 그 스냅숏의 내용으로 되돌려 붙잡는다. 업데이트가 건드리지 않고 그 스냅숏도 지우지 않는다
+just prompts release <파일>                 # 붙잡기를 놓는다 (다음 업데이트부터 배포본과 비교)
+just prompts restore <id> [--dry-run]      # 스냅숏의 모든 파일로 되돌린다. 먼저 지금 상태를 스냅숏으로 남긴다
+```
+
+- `<파일>` 은 `SYSTEM.md` · `AGENTS.md` · `agents/<이름>.md` 만 된다. 설치 폴더(`--root`) 의 `agent/` 밖은 건드리지 않는다.
+- 파일을 바꾸는 명령(hold · release · restore)은 TTY 에서는 확인을 묻고, 파이프나 스크립트에서는 `--yes` 가 있어야 한다.
+- `restore` 는 스냅숏에 없는 파일(그 뒤에 더한 역할 파일)을 지우지 않는다.
+
+## 인터넷 설정 (`OXY_NETWORK`)
+
+`agent/oxy.env` 의 `OXY_NETWORK`: `closed` (기본) · `open`. 모르는 값은 `closed` 로 본다. 바꾼 뒤에는 `just configure` (설치 TUI 의 설정 저장 · 업데이트도 같은 일을 한다).
+
+- 가드(`oxy-bash-guard`)의 패키지 설치 규칙(`offline-install`): `closed` 는 막고 "인터넷이 없다" 고 답한다. `open` 은 막지 않고 실행하기 전에 사용자에게 묻는다. 묻는 것은 패키지 설치뿐이고, 그 밖의 내려받기(`curl` 등)는 가드가 따로 막거나 묻지 않으며 `AGENTS.md` 가 모델에게 알리라고 한다.
+- `AGENTS.md` 의 네트워크 줄: 배포한 문구(지금 `AGENTS.md` 의 줄 또는 새 틀의 줄) 그대로일 때만 설정에 맞춰 바꾼다. 직접 고친 줄은 그대로 두고, 이 줄만 바뀐 파일은 "배포한 그대로" 로 본다.
+- `npm_config_offline` (`env.sh`): `closed` 는 `true` (npm 이 레지스트리에 접속하다 멈추지 않는다), `open` 은 `false`. `oxy.env` 를 읽은 뒤에 정하므로 새 셸부터 따른다. `PI_OFFLINE` 과 `scripts/fetch-bundle.sh` 는 이 설정과 상관없다.
+- `OXY_NETWORK` 은 셸이 `oxy.env` 를 읽는 것과 같이 해석한다: `export` · 따옴표 · 값 뒤의 `# 주석`을 처리하고, 앞뒤 공백을 뺀 값이 대소문자 구분 없이 `open` 일 때만 열린다.
+
 ## 소형 모델용 extension (`agent/extensions/`)
 
 pi 는 권한 시스템이 없고 기본 동작이 대형 모델 기준이므로 다음 4종을 기본으로 로드한다. 각각 환경변수로 끌 수 있다.
 
 | extension | 동작 | 끄기 |
 |---|---|---|
-| `oxy-bash-guard` | 체인 명령을 세그먼트별로 검사. **차단**: 루트/홈/드라이브 삭제, 디스크 포맷, 종료, 패키지 설치(폐쇄망). **확인**: 재귀 삭제, `git push`/`reset --hard` 등, glab·gh 쓰기, DB 변경 SQL(sql·usql, `@script.sql`·`-f` 파일 내용 포함). 확인 UI 가 없는 `-p` 모드에서는 확인 대상도 차단 | `OXY_BASH_GUARD=off` |
+| `oxy-bash-guard` | 체인 명령을 세그먼트별로 검사. **차단**: 루트/홈/드라이브 삭제, 디스크 포맷, 종료, 패키지 설치(폐쇄망, `OXY_NETWORK=open` 이면 차단 대신 확인). **확인**: 재귀 삭제, `git push`/`reset --hard` 등(`git -C <폴더> push` · `git -c k=v push` · `--git-dir` · `--no-pager` 같은 앞 옵션이 붙어도 같다), glab·gh 쓰기(`gh pr -R x merge` 처럼 저장소 옵션이 앞에 와도 같다), DB 변경 SQL(sql·usql, `@script.sql`·`-f` 파일 내용 포함). 확인 UI 가 없는 `-p` 모드에서는 확인 대상도 차단 | `OXY_BASH_GUARD=off` |
 | `oxy-read-before-edit` | 읽지 않았거나 읽은 뒤 디스크에서 바뀐 파일의 edit 차단, 기존 파일 write 는 read 후에만 허용. compaction 후 기록 초기화 | `OXY_READ_BEFORE_EDIT=off` |
 | `oxy-loop-guard` | 텍스트로 쓴 tool call(`<tool_call>` 등) 감지 시 재호출 안내(최대 2회), 빈 응답 1회 재촉, 같은 호출 3번째 차단(파일 수정 시 초기화) | `OXY_LOOP_GUARD=off` (`OXY_REPEAT_LIMIT`) |
 | `oxy-context-budget` | bash/grep/find/ls 출력 12K자, read 40K자 초과 시 앞뒤만 남김. 상태줄에 컨텍스트 사용률 표시, 압축 반복 경고 | `OXY_CONTEXT_BUDGET=off` (`OXY_TOOL_OUTPUT_MAX_CHARS`, `OXY_READ_MAX_CHARS`) |

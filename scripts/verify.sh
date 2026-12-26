@@ -63,6 +63,17 @@ section "2. 번들 도구"
 tool "fd"            fd --version
 tool "rg"            rg --version
 tool "jq"            jq --version
+# ast-grep (필수): 파일이 없으면 FAIL. 파일은 있는데 VC++ 런타임 DLL 이 없으면 WARN (그 도구의 skill 만 쓸 수 없고 하네스는 동작한다)
+req_tool() { # <label> <bin/파일> <cmd...>
+  local label="$1" file="$2"; shift 2
+  local miss
+  if [[ -f "$OXY_HOME/$file" ]]; then
+    miss=$(vcrt_missing "$label")
+    if [[ -n "$miss" ]]; then wrn "$label: VC++ 런타임 없음 ($miss) → Microsoft Visual C++ 2015-2022 재배포 패키지(x64) 설치 필요"
+    else tool "$label" "$@"; fi
+  else fail "$label: 필수 구성요소 없음 ($file) → 인터넷 PC 에서 fetch 로 받아 다시 번들링"; fi
+}
+req_tool "ast-grep" bin/ast-grep.exe ast-grep --version
 # 선택: 반입하지 않았으면 WARN (해당 skill 사용 불가)
 opt_tool() { # <label> <bin/파일> <skill> <cmd...>
   local label="$1" file="$2" skill="$3"; shift 3
@@ -81,7 +92,6 @@ opt_tool "agent-browser" bin/agent-browser.exe web-page-automation  agent-browse
 opt_tool "obscura"       bin/obscura.exe       web-page-reading     obscura --version
 opt_tool "usql"          bin/usql.exe          sql-querying         usql --version
 opt_tool "psmux"         bin/psmux.exe         terminal-session-control psmux -V
-opt_tool "ast-grep"      bin/ast-grep.exe      structural-code-search ast-grep --version
 # 멀티플렉서 (oxy.env 의 OXY_MUX): 실행할 수 없으면 oxy 가 지금 창에서 실행하므로 WARN
 if [[ -n "${OXY_MUX:-}" && "$OXY_MUX" != none ]]; then
   adapter="$OXY_HOME/scripts/mux/$OXY_MUX.sh"

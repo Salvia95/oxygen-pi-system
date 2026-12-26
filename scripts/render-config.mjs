@@ -11,14 +11,19 @@ import { loadLlm, migrateAgentDir, providerId, settingsFromLlm, validateLlm } fr
 /** 비어 있어도 되는 템플릿 변수 */
 const OPTIONAL = new Set([]);
 
-/** KEY=VALUE 형식의 env 파일 파싱 (주석/빈 줄 무시, 양끝 따옴표 제거) */
+/**
+ * KEY=VALUE 형식의 env 파일 파싱 (주석/빈 줄 무시, 양끝 따옴표 제거).
+ * bash 가 source 하는 것과 같이 읽는다: 앞의 `export`, 따옴표 없는 값 뒤의 ` # 주석`, 닫는 따옴표 뒤의 ` # 주석`
+ */
 export function parseEnv(text) {
   const out = {};
   for (const line of text.split(/\r?\n/)) {
-    const m = line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/);
+    const m = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/);
     if (!m) continue;
     const v = m[2];
-    out[m[1]] = /^'.*'$/.test(v) ? v.slice(1, -1).replace(/'\\''/g, "'") : v.replace(/^"(.*)"$/, "$1");
+    const single = v.match(/^'((?:[^']|'\\'')*)'\s*(?:#.*)?$/);
+    const double = v.match(/^"([^"]*)"\s*(?:#.*)?$/);
+    out[m[1]] = single ? single[1].replace(/'\\''/g, "'") : double ? double[1] : v.replace(/^"(.*)"$/, "$1").replace(/\s+#.*$/, "");
   }
   return out;
 }

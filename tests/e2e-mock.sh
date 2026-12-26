@@ -94,6 +94,79 @@ if [[ "${OXY_E2E_ONLY:-}" == orphan ]]; then
   exit 0
 fi
 
+# 끝난 subagent 에 이어서 시키기 (docs/system-prompt-spec.md §3 · §7 단계 4, OXY_SUBAGENT_RESUME): 꺼져 있으면 도구 · 자식이 예전과 같고, 켜면 같은 세션으로 이어진다.
+# 세션 넘기기 뒤의 이어서 시키기 · 이어서 한 Job 의 중지 · 회수는 시험이 정한다 (tests/rpc-resume.mjs). 표식 sleep 은 시험이 정한 표식으로만 세고 정리한다. OXY_E2E_ONLY=resume 이면 이 구역만 돌린다
+resume_section() {
+  local d_off d_on k_off k_on rd_off rd_on rr big pair_req
+  subtool() { head -n1 "$REQ" | jq -r "[.body.tools[] | select(.function.name == \"subagent\")][0].function | $1"; }
+  newest_run() { ls -td "$TMP/agent/jobs"/run-* 2>/dev/null | head -1; }
+  run sub-sync
+  d_off=$(subtool .description); k_off=$(subtool '.parameters.properties | keys | join(",")'); rd_off=$(newest_run)
+  chk "이어서 시키기 꺼짐: subagent 도구에 resume 인자 · 설명이 없고, 자식은 세션을 남기지 않음" '[[ "$k_off" == "agent,level,task,tasks,wait" && "$d_off" != *resume* && ! -e "$rd_off/sessions" && ! -e "$TMP/agent/sessions" && "$out" == *"[oxy-jobs] job-1"* ]]'
+  OXY_SUBAGENT_RESUME=on run sub-sync
+  d_on=$(subtool .description); k_on=$(subtool '.parameters.properties | keys | join(",")'); rd_on=$(newest_run)
+  chk "이어서 시키기 켜짐: 도구 설명은 꺼짐일 때 글에 영어 두 문장을 더한 것이고 resume 인자가 생김" '[[ "$d_on" == "$d_off"* && "${d_on#"$d_off"}" == " To continue a finished helper that remembers its work "*"Unrelated work needs a new helper." && "$k_on" == "agent,level,resume,task,tasks,wait" ]]'
+  chk "이어서 시키기 켜짐: 자식 세션은 실행 폴더 아래 sessions/<처음 Job 번호>/ 에만 남고 그 밖에는 없음" '[[ -n "$(ls "$rd_on/sessions/job-1" 2>/dev/null | grep "_job-1.jsonl$")" && ! -e "$TMP/agent/sessions" && -z "$(find "$TMP/agent" -name "*.jsonl" -not -path "$rd_on/sessions/*" -not -path "*/jobs/run-*/sessions/*" 2>/dev/null | head -1)" ]]'
+
+  # 비대화형(-p): 첫 helper 가 끝난 뒤 같은 줄기에 이어서 시킨다. 두 번째 자식 요청에 첫 지시 · 역할 글이 있고 모델이 같다
+  OXY_SUBAGENT_RESUME=on run sub-resume-pair
+  # 사용자 메시지의 글: pi 는 content 를 문자열이나 조각 배열로 보낸다
+  local TX='def tx: if type == "string" then . else (map(.text? // "") | join("")) end; def users: [.body.messages[] | select(.role == "user") | .content | tx];'
+  pair_req=$(jq -rs "$TX [.[] | select(users | any(startswith(\"Task: scenario:env pair-second\")))] | (first // empty) | [.body.model, (users | map(select(startswith(\"Task:\"))) | join(\"|\")), (.body.messages[0].content | tx | contains(\"You are a scout\"))] | @tsv" "$REQLOG") || pair_req=""
+  chk "이어서 시키기: 두 번째 자식 요청에 첫 지시와 이어서 한 지시가 함께 있고, 역할 글이 있음" '[[ "$pair_req" == *"Task: scenario:env pair-first|Task: scenario:env pair-second"*true ]]'
+  chk "이어서 시키기: 첫 요청과 같은 모델로 뜸" '[[ "$(jq -rs "$TX [.[] | select(users | any(startswith(\"Task: scenario:env pair-\")))] | map(.body.model) | unique | length" "$REQLOG")" == 1 ]]'
+  chk "이어서 시키기: 이어서 한 Job 은 새 번호(job-2)이고 자기 턴만 셈 (2턴), 도구 결과에 첫 Job 이 아닌 새 번호가 나옴" '[[ "$(tool_text)" == *"job-1 (scout: scenario:env pair-first) done"* && "$(tool_text)" == *"job-2 (scout: scenario:env pair-second) done in "*", 2 turns"* ]]'
+  chk "이어서 시키기: 작업 로그에 이어서 한다는 한 줄" '[[ "$(cat "$(newest_run)/logs/job-2.log")" == *"[oxy-jobs] continues job-1 (session job-1)"* ]]'
+  chk "이어서 시키기: 이어서 한 결과에 어느 helper 인지 처음 지시가 짧게 나옴" '[[ "$(tool_text)" == *"Continues job-1 (first task: \"scenario:env pair-first\")"* ]]'
+
+  # 거절: 실행 중인 helper · agent 를 함께 준 경우. 거절한 호출은 Job 을 만들지 않는다
+  OXY_SUBAGENT_RESUME=on run sub-resume-busy
+  chk "이어서 시키기: 실행 중인 helper 에는 끝난 뒤에 하라고 답하고, agent 를 함께 주면 거절" '[[ "$(tool_text)" == *"job-1 is still running. Resume it after it has finished."* && "$(tool_text)" == *"resume continues a finished helper with its own role and model"* && ! -e "$(newest_run)/logs/job-2.log" ]]'
+
+  # 컨텍스트가 절반을 넘게 찬 helper 의 결과에는 새로 띄우라는 한 줄 (켜진 때만)
+  OXY_SUBAGENT_RESUME=on run sub-big
+  big=$(tool_text)
+  chk "이어서 시키기: 자식의 컨텍스트가 절반을 넘으면 결과에 새로 띄우라는 한 줄" '[[ "$big" == *"Note: this helper'"'"'s context is more than half full ("*"%); a new helper is better than resuming it."* ]]'
+  run sub-big
+  chk "이어서 시키기 꺼짐: 같은 경우에도 그 한 줄이 없음" '[[ "$(tool_text)" != *"more than half full"* ]]'
+
+  # 한 번의 모델 걸음에서 같은 줄기에 이어서 시키기 두 번: 하나는 하고 하나는 거절 (도구 호출이 겹쳐도 Job 은 하나)
+  OXY_SUBAGENT_RESUME=on run sub-resume-dup
+  chk "이어서 시키기: 한 걸음의 두 호출 중 하나만 이어서 하고 하나는 실행 중이라 거절됨" '[[ "$(tool_text | grep -o "job-2 (scout: scenario:env dup-[ab]) done" | wc -l)" == 1 && "$(tool_text | grep -o "job-2 is still running" | wc -l)" == 1 && ! -e "$(newest_run)/logs/job-3.log" ]]'
+
+  # 다시 연 대화(-c 와 같은 --session-id): 예전 번호는 모르는 번호이고 새 helper 는 그 다음 번호부터. 대화 세션은 이 구역의 임시 폴더에만 둔다
+  rm -rf "$TMP/mainsess"
+  (cd "$TMP/work" && OXY_SUBAGENT_RESUME=on timeout 120 "$OXY_NODE" "$OXY_PI_CLI" --session-dir "$(winpath "$TMP/mainsess")" --session-id reopen1 -p "scenario:sub-first REOPEN1" < /dev/null >/dev/null 2>&1) || true
+  : > "$REQLOG"
+  out=$(cd "$TMP/work" && OXY_SUBAGENT_RESUME=on timeout 120 "$OXY_NODE" "$OXY_PI_CLI" --session-dir "$(winpath "$TMP/mainsess")" --session-id reopen1 -p "scenario:sub-reopen" < /dev/null 2>&1) || true
+  REQ="$REQLOG"; printf '\n\033[1m[sub-reopen]\033[0m %s\n' "$(head -c 120 <<< "$out" | tr '\n' ' ')"
+  chk "이어서 시키기: 다시 연 대화에서 예전 job-1 은 모르는 번호이고, 새 helper 는 job-2 부터 (예전 번호를 다시 쓰지 않음)" '[[ "$(tool_text)" == *"unknown job id \"job-1\""*"tart a new helper"* && "$(tool_text)" == *"job-2 (scout: scenario:env reopen-new) done"* ]]'
+
+  # 세션 넘기기 뒤 · 중지 · 회수 · 새 pi: RPC 시험. 같은 작업 폴더의 git 저장소에서 oxy-flow 를 켠다
+  mkdir -p "$TMP/resumework"; (cd "$TMP/resumework" && git init -q)
+  : > "$REQLOG"
+  rr=$(cd "$TMP/resumework" && timeout 280 "$OXY_NODE" "$(winpath "$OXY_HOME/tests/rpc-resume.mjs")" "$OXY_PI_CLI" "$(winpath "$TMP/resumework")" "$(winpath "$REQLOG")" 2>"$TMP/rpc-resume.err" | tail -1) || true
+  [[ -s "$TMP/rpc-resume.err" ]] && cat "$TMP/rpc-resume.err"
+  printf '\n\033[1m[rpc-resume]\033[0m %s\n' "$rr"
+  chk "이어서 시키기: 첫 helper 의 세션이 실행 폴더에만 남음" '[[ "$rr" == *"\"firstDone\":true"* && "$rr" == *"\"sessionInRunDir\":true"* && "$rr" == *"\"noStraySessions\":true"* ]]'
+  chk "이어서 시키기: /oxy-rollover 로 넘어간 세션에서 처음 번호로 이어서 시킬 수 있고, 두 번째 요청에 첫 지시 · 같은 역할 글 · 같은 모델" '[[ "$rr" == *"\"rolledOver\":true"* && "$rr" == *"\"resumedJobRecorded\":true"* && "$rr" == *"\"secondRequestHasFirst\":true"* && "$rr" == *"\"sameRoleAndModel\":true"* && "$rr" == *"\"secondOwnTurnsOnly\":true"* ]]'
+  chk "이어서 시키기: 이어서 한 Job 도 중지되고 손자 표식 sleep 0개, 처음 번호로 불러도 가장 최근 Job(resumes)에서 이어짐" '[[ "$rr" == *"\"resumedRunning\":true"* && "$rr" == *"\"sleepRunning\":true"* && "$rr" == *"\"monitorStop\":true"* && "$rr" == *"\"sleepGoneAfterStop\":true"* ]]'
+  chk "이어서 시키기: 중지된 줄기는 어느 번호로도 이어서 시키지 않고 새 Job 도 만들지 않음" '[[ "$rr" == *"\"stoppedRefused\":true"* && "$rr" == *"\"noJobAfterRefusal\":true"* ]]'
+  chk "이어서 시키기: pi 가 강제 종료되면 새 pi 의 회수가 이어서 한 Job 의 표식 sleep 과 sub/<작업 id> 기록을 끝냄" '[[ "$rr" == *"\"bSleepRunning\":true"* && "$rr" == *"\"sleepSurvives\":true"* && "$rr" == *"\"reclaimedResumedJob\":true"* && "$rr" == *"\"subRecordClosed\":true"* ]]'
+  chk "이어서 시키기: pi 를 다시 시작한 뒤에는 앞 번호로 이어서 시킬 수 없고 새로 띄우라고 답함" '[[ "$rr" == *"\"restartAnswer\":true"* ]]'
+  chk "이어서 시키기: 답 없이 실패한 helper 는 이어서 할 수 있고, 도구 호출 도중에서 끊긴 세션도 pi 가 열어 이어감" '[[ "$rr" == *"\"emptyFailed\":true"* && "$rr" == *"\"failedResumed\":true"* && "$rr" == *"\"cutMade\":true"* && "$rr" == *"\"cutSessionOpened\":true"* ]]'
+  chk "이어서 시키기: 시험이 만든 프로세스를 모두 정리" '[[ "$rr" == *"\"cleanClean\":true"* ]]'
+  # 자식 세션 파일에 LLM 키가 남지 않는다 (키는 환경으로만 받고 대화 기록에 나오지 않음). 양성 대조: 같은 폴더에서 첫 지시는 찾아진다
+  chk "이어서 시키기: 세션 파일에 키(mock-key)가 없음 (세션 파일은 있고, 같은 grep 이 첫 지시는 찾음)" '[[ -n "$(find "$TMP/agent/jobs" -path "*/sessions/*" -name "*.jsonl" | head -1)" && -n "$(grep -rl "FIRST-" "$TMP"/agent/jobs/run-*/sessions 2>/dev/null | head -1)" && -z "$(grep -rl "mock-key" "$TMP"/agent/jobs/run-*/sessions 2>/dev/null | head -1)" ]]'
+}
+if [[ "${OXY_E2E_ONLY:-}" == resume ]]; then
+  # tool_text 는 아래 구역들이 정의한다: 이 구역만 돌릴 때도 쓰도록 먼저 정의한다
+  tool_text() { jq -rs 'last | [.body.messages[] | select(.role=="tool") | .content | tostring] | join(" ")' "$REQ"; }
+  resume_section
+  (( F == 0 )) && log "E2E(이어서 시키기만) 통과" || die "E2E(이어서 시키기만) 실패 $F 건"
+  exit 0
+fi
+
 # foreground bash 기본 시간 제한 (docs/job-lifecycle-spec.md §5 · D1, Q2): 표식 sleep 을 제한보다 오래 돌리는 호출은 제한에서 끝나고,
 # 결과에 시간 초과 · background 안내가 붙고, 표식 sleep 은 남지 않는다. OXY_E2E_ONLY=bashtimeout 이면 이 구역만 돌린다
 # 표식은 이 실행의 것만 센다 (TSLEEP_MARK). 남은 것은 그 표식으로 찾은 pid 만 끝낸다
@@ -163,6 +236,125 @@ job_limits_section() {
 if [[ "${OXY_E2E_ONLY:-}" == joblimits ]]; then
   job_limits_section
   (( F == 0 )) && log "E2E(주기 점검만) 통과" || die "E2E(주기 점검만) 실패 $F 건"
+  exit 0
+fi
+
+# SYSTEM.md 방식 (docs/system-prompt-spec.md §3 · §5 M0 · §7 단계 2): agent/templates/system-prompt 를 임시 agent 폴더에 덮어 본 대화와 세 역할이 받는 시스템 프롬프트를 mock 요청으로 본다
+# 실제 agent/ 에는 SYSTEM.md 가 없다. 폴더가 생기는 것은 이 임시 폴더뿐이다. OXY_E2E_ONLY=sysprompt 이면 이 구역만 돌린다
+SPW="$TMP/spwork"
+sp_run() { : > "$REQLOG"; out=$(cd "${SPDIR:-$SPW}" && timeout 120 "$OXY_NODE" "$OXY_PI_CLI" --no-session ${SPARGS:-} -p "scenario:$1" < /dev/null 2>&1) || true; REQ="$REQLOG"; printf '\n\033[1m[%s]\033[0m %s\n' "$1" "$(head -c 120 <<< "$out" | tr '\n' ' ')"; }
+sp_main() { head -n1 "$REQ" | jq -r '.body.messages[0].content | tostring'; }
+sp_childq() { jq -c 'select(.body.messages | map(select(.role=="user"))[0].content | tostring | contains("Task:"))' "$REQ" | sed -n 1p; }
+sp_child() { sp_childq | jq -r '.body.messages[0].content | tostring'; }
+sp_ctools() { sp_childq | jq -r '[.body.tools[].function.name] | sort | join(",")'; }
+# 시스템 프롬프트 글 → 섹션 $2 안에서 줄 앞머리 `- 이름` 의 이름들 (정렬, 쉼표로 이음)
+sp_names() { printf '%s\n' "$1" | sed -n "/^<$2>\$/,/^<\\/$2>\$/p" | sed -n 's/^- \([A-Za-z0-9_-]*\).*/\1/p' | sort | paste -sd,; }
+sp_tags() { printf '%s\n' "$1" | grep -xE '<(work_model|tasks|jobs|tool_use|shell|editing|working_rules|approval|precedence|communication|project_context|skills|cwd|tools|cli_programs|docs|addendum|scouting|reviewing|making_the_change|report)>' | tr -d '<>' | paste -sd' '; }
+sp_skills() { printf '%s\n' "$1" | sed -n 's/^ *<name>\(.*\)<\/name>$/\1/p' | sort | paste -sd,; }
+SP_PI_DEFAULT='You are a coding assistant running inside pi|Additional tools may be available|Pi documentation \(read only|Be concise in your responses|Show file paths clearly'
+SP_CLI_ALL="rg fd jq just ast-grep hurl usql sql psmux glab gh agent-browser obscura"
+# 이 PC 에 실제로 있는 프로그램 (파일 확인: 번들 bin · SQLcl · ast-grep 은 VC++ 런타임 DLL 도)
+sp_present() {
+  local n f out="" sr; sr=$(cygpath -u "${SYSTEMROOT:-C:/Windows}")
+  for n in $SP_CLI_ALL; do
+    f="$OXY_HOME/bin/$n.exe"; [[ $n == sql ]] && f="$OXY_HOME/runtime/sqlcl/bin/sql"
+    [[ -f "$f" ]] || continue
+    if [[ $n == ast-grep && ! -f "$OXY_HOME/bin/VCRUNTIME140.dll" && ! -f "$sr/System32/VCRUNTIME140.dll" && ! -f "$sr/Sysnative/VCRUNTIME140.dll" ]]; then continue; fi
+    out+="$n"$'\n'
+  done
+  printf '%s' "$out" | sort | paste -sd,
+}
+system_prompt_section() {
+  local T="$OXY_HOME/agent/templates/system-prompt" SP="$TMP/agent-sp" keep="$PI_CODING_AGENT_DIR" ENABLED_NAMES
+  local plain_main plain_child bare_main bare_child M C tl listed expd docs_dir bytes
+  mkdir -p "$SPW"; (cd "$SPW" && git init -q)
+  ENABLED_NAMES=$(ls "$TMP/agent/skills" | sort | paste -sd,)
+
+  # 1) SYSTEM.md 가 없으면 본 대화 · subagent 의 프롬프트는 새 확장이 있어도 없어도 같고 예전 모양이다 (자식 인자: 역할 글은 <addendum> 으로 붙는다)
+  OXY_FLOW=on sp_run sub-sync; plain_main=$(sp_main); plain_child=$(sp_child)
+  mv "$TMP/agent/extensions/oxy-system-prompt.ts" "$TMP/oxy-system-prompt.aside"
+  OXY_FLOW=on sp_run sub-sync; bare_main=$(sp_main); bare_child=$(sp_child)
+  mv "$TMP/oxy-system-prompt.aside" "$TMP/agent/extensions/oxy-system-prompt.ts"
+  chk "SYSTEM.md 없음: 본 대화 프롬프트가 새 확장이 있어도 없어도 같고, pi 기본 프롬프트 + prompt-trim 의 docs 문단이다" '[[ -n "$plain_main" && "$plain_main" == "$bare_main" && "$plain_main" == "You are a coding assistant running inside pi"* && "$plain_main" == *"Pi harness docs — read only when"* ]]'
+  chk "SYSTEM.md 없음: subagent 프롬프트가 같고, 역할 글은 pi 프롬프트의 <addendum> 에 붙는다 (--append-system-prompt)" '[[ -n "$plain_child" && "$plain_child" == "$bare_child" && "$plain_child" == "You are a coding assistant running inside pi"* && "$plain_child" == *"<addendum>"*"You are a scout working for another agent"* ]]'
+  # 임시 agent 폴더에는 위에서 agent/templates (system-prompt 포함)가 복사돼 있다: pi 는 그 폴더를 읽지 않는다 (SYSTEM.md · AGENTS.md · skill · 역할 어느 것도 적용되지 않음)
+  chk "SYSTEM.md 없음: agent/templates/system-prompt 는 pi 가 읽지 않는다 (새 원칙 · AGENTS.md · outline 안내가 프롬프트에 없음)" '[[ -d "$TMP/agent/templates/system-prompt" && "$plain_main" != *"You are Oxygen Pi"* && "$plain_main" != *"# This PC"* && "$plain_main" != *"ast-grep outline"* && "$plain_main" != *"templates/system-prompt"* && "$(sp_skills "$plain_main")" == "$ENABLED_NAMES" ]]'
+  chk "SYSTEM.md 없음: 새 섹션(cli_programs)이 없다" '[[ "$plain_main" != *"<cli_programs>"* && "$plain_child" != *"<cli_programs>"* ]]'
+
+  # 2) SYSTEM.md 가 있는 임시 agent 폴더 (템플릿을 agent 폴더처럼 덮는다: SYSTEM.md · AGENTS.md · agents/ · skill 덮어쓰기)
+  cp -r "$TMP/agent" "$SP"
+  cp "$T/SYSTEM.md" "$T/AGENTS.md" "$SP/"
+  rm -rf "$SP/agents"; cp -r "$T/agents" "$SP/agents"
+  cp -r "$T/skill-library/." "$SP/skill-library/"; cp -r "$T/skill-library/." "$SP/skills/"
+  # 앞 구역(여러 연결)이 deep 수준을 Claude 연결로 바꿔 두었을 수 있다: reviewer(deep)도 vLLM mock 으로 받게 되돌린다
+  jq '(.levels[] | select(.id=="deep")) |= (del(.connection) | .model="qwen3.8-27b" | .thinking="high")' "$SP/llm.json" > "$TMP/llm-sp.json" && mv "$TMP/llm-sp.json" "$SP/llm.json"
+  export PI_CODING_AGENT_DIR="$(winpath "$SP")"
+
+  OXY_FLOW=on sp_run env
+  M=$(sp_main); tl=$(first '[.body.tools[].function.name] | sort | join(",")')
+  listed=$(sp_names "$M" tools | tr ',' '\n' | sort | paste -sd,)
+  chk "M0 본 대화: SYSTEM.md 로 시작하고 절이 정해진 순서로 붙는다" '[[ "$M" == "You are Oxygen Pi, a coding agent"* && "$(sp_tags "$M")" == "work_model tasks jobs tool_use shell editing working_rules approval precedence communication project_context skills cwd tools cli_programs docs" ]]'
+  chk "M0 본 대화: <tools> 는 요청에 실제 선언된 도구와 같다 ($tl)" '[[ -n "$tl" && "$listed" == "$tl" && "$tl" == *flow_plan* && "$tl" == *subagent* ]]'
+  # MCP 도구(dbhub 연결)는 pi 의 MCP 확장이 서버를 기다린 뒤에 켜진다: <tools> 가 첫 처리 함수 시점의 목록(selectedTools)이면 빠진다
+  if (( HAS_DBHUB )); then chk "M0 본 대화: MCP 도구(dbhub)도 선언된 도구와 <tools> 양쪽에 있다" '[[ ",$tl," == *,mcp__dbhub__*  && ",$listed," == *,mcp__dbhub__* ]]'; else log "dbhub 를 받지 않아 MCP <tools> 검사는 건너뜀"; fi
+  chk "M0 본 대화: pi 기본 문구가 없다" '! grep -qE "$SP_PI_DEFAULT" <<< "$M"'
+  expd=$(sp_present); listed=$(sp_names "$M" cli_programs)
+  chk "M0 본 대화: <cli_programs> 는 이 PC 에 있는 프로그램과 같다 ($listed)" '[[ -n "$expd" && "$listed" == "$expd" ]]'
+  chk "M0 본 대화: skill 이름은 켜진 skill 일 때만 적힌다" '[[ -z "$(grep -o "(skill: [a-z-]*)" <<< "$M" | sed "s/(skill: \(.*\))/\1/" | while read -r s; do [[ ",$ENABLED_NAMES," == *",$s,"* ]] || echo "$s"; done)" && "$(sp_skills "$M")" == "$ENABLED_NAMES" ]]'
+  docs_dir=$(sed -n 's/.*itself: \(.*\)\/<topic>\.md.*/\1/p' <<< "$M")
+  chk "M0 본 대화: <docs> 는 실제 pi 문서 폴더를 가리키는 한 문단이다 ($docs_dir)" '[[ -d "$docs_dir" && "$M" != *"- Additional docs: "* && $(grep -c "^Pi harness docs" <<< "$M") == 1 ]]'
+  bytes=$(printf '%s' "$M" | wc -c)
+  log "SYSTEM.md 방식 본 대화 프롬프트: $bytes바이트 (한도 13573 = 지금 12927 의 105%, <docs> 포함)"
+  chk "M0 본 대화: 프롬프트 크기가 지금(12,927바이트)의 105% 이하 ($bytes)" '[[ $bytes -le 13573 ]]'
+  chk "M0 본 대화: 폐쇄망 · 한국어 안내는 SYSTEM.md 가 아니라 AGENTS.md(<project_context>) 에 있다" '[[ "${M%%<project_context>*}" != *[Cc]losed* && "${M%%<project_context>*}" != *Korean* && "${M#*<project_context>}" == *"Network: closed"*"Korean"* ]]'
+
+  # 3) 세 역할: 역할 글이 프롬프트의 맨 앞, 그 역할의 도구에 딸린 절만, 가진 도구의 이름만
+  local role scenario_of
+  for role in scout reviewer worker; do
+    case $role in scout) scenario_of=sub-sync ;; reviewer) scenario_of=sub-review ;; worker) scenario_of=sub-work ;; esac
+    OXY_FLOW=on sp_run $scenario_of
+    C=$(sp_child); tl=$(sp_ctools); listed=$(sp_names "$C" tools | tr ',' '\n' | sort | paste -sd,)
+    chk "M0 $role: 역할 글이 맨 앞이고 SYSTEM.md 의 고른 절만 붙는다" '[[ "$C" == "You are the $role of Oxygen Pi"* && -z "$(grep -E "^<(work_model|tasks|jobs|approval|precedence|communication|docs)>" <<< "$C")" && "$C" == *"<tool_use>"* && "$C" == *"<shell>"* && "$C" == *"<working_rules>"* && "$C" == *"<project_context>"* && "$C" == *"<cli_programs>"* ]]'
+    if [[ $role == worker ]]; then
+      chk "M0 worker: edit · write 가 있으니 <editing> 이 붙는다" '[[ "$C" == *"<editing>"* ]]'
+      chk "M0 worker: flow_ · subagent 의 이름이 없다 (background 는 가졌다)" '[[ "$C" != *flow_* && "$C" != *subagent* && "$tl" == *background* ]]'
+    else
+      chk "M0 $role: 읽기 전용이라 <editing> 이 없고, flow_ · subagent · background 의 이름이 없다" '[[ "$C" != *"<editing>"* && "$C" != *flow_* && "$C" != *subagent* && "$C" != *background* ]]'
+    fi
+    chk "M0 $role: <tools> 는 요청에 실제 선언된 도구와 같다 ($tl)" '[[ -n "$tl" && "$listed" == "$tl" ]]'
+    chk "M0 $role: pi 기본 문구가 없다" '! grep -qE "$SP_PI_DEFAULT" <<< "$C"'
+    chk "M0 $role: 가져다 쓴 절에 '사용자' 가 없다 (읽는 것은 본 대화)" '[[ "$(sed -n "/^<tool_use>\$/,/^<\\/working_rules>\$/p" <<< "$C")" != *[Uu]ser* ]]'
+    bytes=$(printf '%s' "$C" | wc -c); log "SYSTEM.md 방식 $role 프롬프트: $bytes바이트"
+  done
+  OXY_FLOW=on sp_run sub-sync;   C=$(sp_child)
+  chk "M0 scout: skill 은 역할 머리의 skills 3개뿐, 프로그램은 rg fd jq ast-grep 만" '[[ "$(sp_skills "$C")" == "find-code,json-querying,structural-code-search" && "$(sp_names "$C" cli_programs | tr "," "\n" | grep -vxE "rg|fd|jq|ast-grep" | wc -l)" == 0 ]]'
+  chk "M0 scout: 도구는 read grep bash 뿐 (find · ls 뺌)" '[[ "$(sp_ctools)" == "bash,grep,read" ]]'
+  OXY_FLOW=on sp_run sub-review; C=$(sp_child)
+  chk "M0 reviewer: skill 은 find-code project-task-running structural-code-search 뿐" '[[ "$(sp_skills "$C")" == "find-code,project-task-running,structural-code-search" && "$(sp_ctools)" == "bash,grep,read" ]]'
+  OXY_FLOW=on sp_run sub-work;   C=$(sp_child)
+  chk "M0 worker: skills 목록이 없으니 켜진 skill 모두" '[[ "$(sp_skills "$C")" == "$ENABLED_NAMES" && "$(sp_ctools)" == "background,bash,edit,grep,read,write" ]]'
+
+  # 4) 역할의 skills 목록 환경변수는 본 대화에도, 목록 없는 역할에도 새지 않는다 (이 PC 의 환경에 남은 값이 있어도)
+  OXY_SUBAGENT_SKILLS=json-querying OXY_FLOW=on sp_run sub-work; M=$(sp_main); C=$(sp_child)
+  chk "skills 환경변수: 환경에 값이 있어도 본 대화와 목록 없는 worker 는 켜진 skill 모두" '[[ "$(sp_skills "$M")" == "$ENABLED_NAMES" && "$(sp_skills "$C")" == "$ENABLED_NAMES" ]]'
+  OXY_SUBAGENT_SKILLS=json-querying OXY_FLOW=on sp_run sub-sync; C=$(sp_child)
+  chk "skills 환경변수: 목록 있는 scout 는 환경 값이 아니라 역할 머리의 목록" '[[ "$(sp_skills "$C")" == "find-code,json-querying,structural-code-search" ]]'
+
+  # 5) 신뢰한 프로젝트의 .pi/SYSTEM.md 는 Oxygen 의 SYSTEM.md 를 통째로 대신한다. 실행할 때의 사실 섹션은 그대로 붙고, subagent 는 agent 폴더의 SYSTEM.md 로 조립한다
+  local PW="$TMP/spproj"; mkdir -p "$PW/.pi"; (cd "$PW" && git init -q)
+  printf 'PROJECT-PROMPT: answer with one word.\n' > "$PW/.pi/SYSTEM.md"
+  SPDIR="$PW" SPARGS="--approve" OXY_FLOW=on sp_run sub-sync; M=$(sp_main); C=$(sp_child)
+  chk "프로젝트 .pi/SYSTEM.md: 그 글이 프롬프트의 맨 앞이고 Oxygen 의 원칙 절은 없다" '[[ "$M" == "PROJECT-PROMPT: answer with one word."* && "$M" != *"<work_model>"* && "$M" != *"You are Oxygen Pi"* ]]'
+  chk "프로젝트 .pi/SYSTEM.md: 실행할 때의 사실(tools · cli_programs · docs)과 AGENTS.md 는 그대로 붙는다" '[[ "$(sp_tags "$M")" == "project_context skills cwd tools cli_programs docs" ]]'
+  chk "프로젝트 .pi/SYSTEM.md: subagent 는 이 agent 폴더의 SYSTEM.md 로 조립한다" '[[ "$C" == "You are the scout of Oxygen Pi"* && "$C" == *"<tool_use>"* && "$C" != *PROJECT-PROMPT* ]]'
+  SPDIR="$PW" OXY_FLOW=on sp_run env; M=$(sp_main)
+  chk "프로젝트 .pi/SYSTEM.md: 신뢰하지 않으면(--approve 없음, 기본 ask) 쓰지 않는다" '[[ "$M" == "You are Oxygen Pi, a coding agent"* ]]'
+
+  export PI_CODING_AGENT_DIR="$keep"
+}
+if [[ "${OXY_E2E_ONLY:-}" == sysprompt ]]; then
+  system_prompt_section
+  (( F == 0 )) && log "E2E(SYSTEM.md 방식만) 통과" || die "E2E(SYSTEM.md 방식만) 실패 $F 건"
   exit 0
 fi
 
@@ -309,6 +501,7 @@ chk "실시간 활동: 긴 도구 동안에도 live.json 이 5초마다 갱신" 
 
 reclaim_section
 orphan_section
+resume_section
 bash_timeout_section
 job_limits_section
 
@@ -378,6 +571,8 @@ printf '\n\033[1m[-p -c 50%% 이상]\033[0m %s\n' "$(head -c 160 <<< "$pc" | tr 
 chk "flow: -p 에서는 세션 넘기기 없이 그 메시지를 처리 (오류 없음)" '[[ "$pc" == *"MOCK-DONE"* && "$pc" != *"stale"* && "$pc" != *"Error"* && $(nreq) -ge 2 ]]'
 chk "flow: 컨텍스트가 찬 뒤 새 메시지 → 새 세션 + 작업 상태" '[[ "$rf" == *"\"newSession\":true"* && "$rf" == *"\"stateInjected\":true"* ]]'
 chk "flow: 세션 넘기기 → 앞 세션의 마지막 답이 새 세션에 (선택지 대답)" '[[ "$rf" == *"\"lastReplyCarried\":true"* ]]'
+
+system_prompt_section
 
 run repeat
 chk "loop-guard: 같은 호출 3번째 차단"            '[[ "$out" == *"oxy-loop-guard"* && "$out" == *"2 times"* ]]'

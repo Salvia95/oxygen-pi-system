@@ -1,6 +1,8 @@
 // skill 선택 시험: pi 가 만든 첫 요청 본문(variant 별)에서 사용자 메시지만 바꿔 실제 모델에 보내고,
 // 첫 응답이 어떤 skills/<name>/SKILL.md 를 read 하는지 판정한다.
-//   node eval.mjs <out.json> <variantName>=<request.json> ...   (env: OXY_VLLM_BASE_URL, OXY_VLLM_API_KEY, OXY_MODEL_CODER)
+//   node eval.mjs <out.json> [--all] <variantName>=<request.json> ...   (env: OXY_VLLM_BASE_URL, OXY_VLLM_API_KEY, OXY_MODEL_CODER)
+// 요청에 __meta(flow · 프롬프트 해시, variant.mjs)가 있으면 기록마다 flow · prompts 로 적는다. 같은 variant 라도 그것이 다르면 건너뛰지 않고 알리고 다시 잰다.
+// --all: 표에 이번 variant 만이 아니라 기록에 있는 것을 모두 (구성 A ~ E 를 한 파일에 쌓을 때)
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
@@ -45,7 +47,8 @@ const CASES = [
   [36, "N", "mvn spring-boot:run으로 개발 서버를 띄워 두고, 뜨면 알려줘", { not: ["http-api-testing", "terminal-session-control"] }],
 ];
 
-const [outFile, ...variantArgs] = process.argv.slice(2);
+const all = process.argv.includes("--all");
+const [outFile, ...variantArgs] = process.argv.slice(2).filter((a) => a !== "--all");
 const variants = variantArgs.map((a) => { const i = a.indexOf("="); return [a.slice(0, i), JSON.parse(readFileSync(a.slice(i + 1), "utf8"))]; });
 // 판정 모델: 환경변수가 있으면 그것, 없으면 agent/llm.json 의 기본 모델과 그 연결 (키는 secrets.json 에서 이 프로세스 안에서만 복호화)
 // SKILL_EVAL_LLM_FROM=<agent 폴더> + SKILL_EVAL_TARGET=<연결/모델[:thinking]>: 그 폴더의 llm.json · secrets.json(DPAPI) 연결로. Anthropic 연결이면 /v1/messages 로
@@ -74,9 +77,15 @@ async function judge() {
 const J = await judge();
 const { base, key, model } = J;
 const { scrub } = await import(new URL("../scenario-eval/scrub.mjs", import.meta.url).href);   // 기록은 저장소에 올라가므로 계정 이름 · 임시 경로를 지운다
+const { alreadyRecorded, mixedConfig } = await import(new URL("../scenario-eval/prompt-set.mjs", import.meta.url).href);
 const { detectHints } = await import(new URL("../../agent/extensions/oxy-tool-hints.ts", import.meta.url).href);
 const results = existsSync(outFile) ? JSON.parse(readFileSync(outFile, "utf8")) : [];
-const done = new Set(results.map((r) => `${r.variant}#${r.id}`));
+const M = J.label ?? model;
+/** 이미 잰 문장인가 → { skip, why }. 모델을 적지 않은 예전 기록은 같은 모델로, __meta 가 없는 요청은 예전처럼 variant · 번호만으로 본다 */
+function recorded(variant, id, m) {
+  const rows = results.filter((r) => r.variant === variant && r.id === id && (r.model ?? M) === M);
+  return m ? alreadyRecorded(rows.map((r) => ({ ...r, label: variant, model: M, scenario: id })), { label: variant, model: M, scenario: id, flow: m.flow, env: m.env, code: m.code, prompts: m.prompts }) : { skip: rows.length > 0, why: null };
+}
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
 
@@ -99,11 +108,15 @@ async function ask(body, extra = {}) {
 }
 
 for (const [name, tpl] of variants) {
+  const m = tpl.__meta;
+  let told = false;
   for (const [id, kind, prompt, exp] of CASES) {
-    if (done.has(`${name}#${id}`)) continue;
+    const was = recorded(name, id, m);
+    if (was.skip) continue;
+    if (was.why && !told) { told = true; console.error(`! ${name}: 다른 구성의 기록이 있어 건너뛰지 않고 다시 잰다 (${was.why}). 섞지 않으려면 새 이름을 쓴다`); }
     const body = structuredClone(tpl);
     const extra = Object.fromEntries(Object.entries(body.__headers ?? {}).filter(([, v]) => v));   // capture-claude.mjs 가 잡은 anthropic-beta 등
-    delete body.__headers; delete body.stream; delete body.stream_options;
+    delete body.__headers; delete body.__meta; delete body.stream; delete body.stream_options;
     body.model = model;
     const last = body.messages.findLastIndex((m) => m.role === "user");
     // Anthropic: 마지막 user 를 바꾸고 그 뒤의 pi 메시지(effort 를 담은 system 항목)는 그대로 둔다
@@ -120,7 +133,7 @@ for (const [name, tpl] of variants) {
     const nots = [exp.not ?? []].flat();
     const avoided = [exp.avoid ?? []].flat().filter((a) => habits.includes(a));
     const pass = (exp.want ? read.includes(exp.want) : exp.none ? read.length === 0 : !nots.some((n) => read.includes(n))) && avoided.length === 0;
-    const r = { variant: name, id, kind, ...(J.label ? { model: J.label } : {}), prompt, expect: exp, read, first: calls.map((c) => c.name), habits,
+    const r = { variant: name, id, kind, ...(J.label || m ? { model: M } : {}), ...(m ? { flow: m.flow, ...(Object.keys(m.env ?? {}).length ? { env: m.env } : {}), code: m.code, prompts: m.prompts } : {}), prompt, expect: exp, read, first: calls.map((c) => c.name), habits,
       bash: calls.filter((c) => c.name === "bash").map((c) => String(c.args.command ?? "").slice(0, 160)), text: said.slice(0, 160),
       error: res.error ?? null, pass, altOk: exp.alt ? read.includes(exp.alt) : null, ...(res.usage ? { usage: { in: res.usage.input_tokens, cacheRead: res.usage.cache_read_input_tokens, cacheWrite: res.usage.cache_creation_input_tokens, out: res.usage.output_tokens } } : {}) };
     results.push(r);
@@ -129,15 +142,18 @@ for (const [name, tpl] of variants) {
   }
 }
 
-// 요약
-const lines = ["| # | 종류 | 기대 | " + variants.map(([n]) => n).join(" | ") + " |", "|---|---|---|" + variants.map(() => "---|").join("")];
+// 요약 (같은 variant · 번호를 다시 쟀으면 마지막 것)
+const names = all ? [...new Set(results.map((r) => r.variant))] : variants.map(([n]) => n);
+const of = (n, id) => results.findLast((x) => x.variant === n && x.id === id);
+const lines = ["| # | 종류 | 기대 | " + names.join(" | ") + " |", "|---|---|---|" + names.map(() => "---|").join("")];
 for (const [id, kind, , exp] of CASES) {
-  const cell = (n) => { const r = results.find((x) => x.variant === n && x.id === id); if (!r) return "-"; return `${r.pass ? "✓" : "✗"} ${r.read.join(",") || (r.first.length ? r.first.join(",") : "답변")}${r.altOk === false ? " (대체 skill 안 읽음)" : ""}`; };
-  lines.push(`| ${id} | ${kind} | ${exp.want ?? (exp.none ? "skill 없음" : "not " + [exp.not].flat().join("/"))} | ${variants.map(([n]) => cell(n)).join(" | ")} |`);
+  const cell = (n) => { const r = of(n, id); if (!r) return "-"; return `${r.pass ? "✓" : "✗"} ${r.read.join(",") || (r.first.length ? r.first.join(",") : "답변")}${r.altOk === false ? " (대체 skill 안 읽음)" : ""}`; };
+  lines.push(`| ${id} | ${kind} | ${exp.want ?? (exp.none ? "skill 없음" : "not " + [exp.not].flat().join("/"))} | ${names.map(cell).join(" | ")} |`);
 }
-for (const [n] of variants) {
-  const rs = results.filter((r) => r.variant === n);
-  const by = (k) => rs.filter((r) => r.kind === k);
+for (const n of names) {
+  const rs = CASES.map(([id]) => of(n, id)).filter(Boolean);
+  const by = (k) => rs.filter((r) => r.kind === k), mix = mixedConfig(rs);
+  if (mix.length) { lines.push("", `${n}: 판정하지 않음 — 다른 구성의 기록이 섞여 있음: ${mix.join(" · ")}`); process.exitCode = 1; continue; }
   lines.push("", `${n}: 전체 ${rs.filter((r) => r.pass).length}/${rs.length} · P ${by("P").filter((r) => r.pass).length}/${by("P").length} · N ${by("N").filter((r) => r.pass).length}/${by("N").length} · G ${by("G").filter((r) => r.pass).length}/${by("G").length} · N 의 대체 skill 적중 ${rs.filter((r) => r.altOk).length}/${rs.filter((r) => r.altOk !== null).length}`);
 }
 writeFileSync(outFile.replace(/\.json$/, ".md"), lines.join("\n") + "\n");

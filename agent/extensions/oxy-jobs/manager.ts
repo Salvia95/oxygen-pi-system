@@ -40,6 +40,12 @@ export interface Job {
   stopReason?: string;
   /** 같은 이유를 모델이 읽는 한 문장으로. 완료 알림에 실린다 (sweep.ts stopNotes) */
   stopNote?: string;
+  /** 이어서 시킬 수 있는 helper 의 세션 (OXY_SUBAGENT_RESUME=on 일 때만, resume.ts). 줄기의 Job 들이 같은 값을 쓴다 */
+  session?: JobSession;
+  /** 이어서 한 Job 이 이은 앞 Job 의 번호 */
+  resumes?: string;
+  /** 결과에 붙일 한 줄 (자식의 컨텍스트가 절반을 넘게 참, resume.ts contextNote) */
+  contextNote?: string;
   proc?: ChildProcess;
   kill?: () => void;      // 작업을 끝내는 방법 (bash 작업: MSYS 프로세스 그룹까지). 없으면 killTree(proc)
 }
@@ -49,6 +55,9 @@ type LogWriter = { line: (s: string) => void; chunk: (s: string) => void; close:
 
 const fmtCap = (bytes: number) => (bytes >= 1024 * 1024 ? `${+(bytes / 1024 / 1024).toFixed(2)} MB` : `${Math.round(bytes / 1024)} KB`);
 export const logCutNotice = (cap: number) => `[oxy-jobs] log cut: the start of this log was dropped to stay under ${fmtCap(cap)}`;
+
+/** helper 의 세션: id = 줄기의 처음 Job 번호, dir = 실행 폴더 아래 sessions/<id>, cwd = 처음 띄운 작업 폴더 (pi 는 폴더별로 세션을 찾는다) */
+export interface JobSession { id: string; dir: string; cwd: string }
 
 /** subagent 가 쓰는 모델 (작업 수준 · agent 정의 · 부모에서 정해진 값) */
 export interface JobTarget { level?: string; connection?: string; provider?: string; model?: string; thinking?: string }
@@ -61,8 +70,17 @@ export class Semaphore {
   constructor(limit: number) { this.limit = limit; }
   get running() { return this.active; }
   get waiting() { return this.waiters.length; }
-  async acquire(): Promise<() => void> {
-    if (this.active >= this.limit) await new Promise<void>((ok) => this.waiters.push(ok));
+  /** signal 이 중단되면 기다림 줄에서 빠지고 예외로 끝난다 (슬롯을 받지 않는다) */
+  async acquire(signal?: AbortSignal): Promise<() => void> {
+    if (signal?.aborted) throw new Error("aborted");
+    if (this.active >= this.limit) {
+      await new Promise<void>((ok, no) => {
+        const wake = () => { signal?.removeEventListener("abort", onAbort); ok(); };
+        const onAbort = () => { const i = this.waiters.indexOf(wake); if (i >= 0) this.waiters.splice(i, 1); no(new Error("aborted")); };
+        this.waiters.push(wake);
+        signal?.addEventListener("abort", onAbort, { once: true });
+      });
+    }
     this.active++;
     let released = false;
     return () => {
@@ -201,6 +219,8 @@ export function fmtDuration(ms: number) {
 export class JobManager {
   jobs = new Map<string, Job>();
   private seq = 0;
+  /** 작업 번호를 n 다음부터 센다 (다시 연 대화에 남은 예전 번호와 겹치지 않게, 작은 값으로는 되돌아가지 않는다) */
+  skipTo(n: number): void { if (Number.isSafeInteger(n) && n <= 999_999_999 && n > this.seq) this.seq = n; }
   private listeners = new Set<() => void>();
   readonly bashSlots: Semaphore;
   readonly agentSlots: Semaphore;              // 연결을 모를 때(llm.json 없음)의 subagent 동시 실행 제한
@@ -250,7 +270,7 @@ export class JobManager {
     try { this.sidePanes.settle(); } catch { /* pane 정리 실패가 작업을 막지 않는다 */ }
   }
 
-  create(kind: JobKind, label: string, notify: boolean, extra: { agent?: string; task?: string; target?: JobTarget } = {}): Job {
+  create(kind: JobKind, label: string, notify: boolean, extra: { agent?: string; task?: string; target?: JobTarget; session?: JobSession; resumes?: string } = {}): Job {
     const id = `job-${++this.seq}`;
     const job: Job = {
       id, kind, label, ...extra, state: "queued", createdAt: Date.now(), logFile: join(this.runDir, "logs", `${id}.log`),
@@ -386,6 +406,7 @@ export class JobManager {
       log: relative(this.runDir, j.logFile).replace(/\\/g, "/"),
       last: lastLine(j.tail), result: clipResult(j.result),
       ...(j.stopReason ? { reason: j.stopReason } : {}),
+      ...(j.resumes ? { resumes: j.resumes } : {}),
       ...(j.suspect && j.state === "running" ? { suspect: j.suspect } : {}),
     }));
     return {

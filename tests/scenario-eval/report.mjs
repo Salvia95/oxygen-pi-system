@@ -1,16 +1,29 @@
 // results.jsonl 을 시나리오 × 구성 표로 보여 준다.  node report.mjs [--model id] [--calls] [--suite combo]
 // --suite habit: results-habit.jsonl 을 습관(bash grep · cat · curl 대 grep 도구 · read · 번들 도구) 수로. label 끝의 -r<n> 은 반복으로 묶는다
 // --suite combo: results-combo.jsonl 을 skill 사용(읽음/실행) · 비용과 함께 (docs/skill-combo-spec.md §3)
+// --task <label> · --tools <label> [--vs <label>]: 시스템 프롬프트 측정 M2 ~ M6 · M8 의 표 (report-prompt.mjs). label 은 반복(-r<n>)을 묶은 이름, --results <파일> 이면 그 기록만
 // --gate <label 앞부분> [--baseline 파일] [--markdown 파일]: 그 label 들(반복)을 합쳐 CI 판정. 통과 0 · 실패 1. markdown 은 Job Summary 용 표
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { gate } from "./gate.mjs";
+import { mixedConfig } from "./prompt-set.mjs";
+import { loadRows, refusal, rowsOf, taskReport, toolReport } from "./report-prompt.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
 const model = args.includes("--model") ? args[args.indexOf("--model") + 1] : null;
 const showCalls = args.includes("--calls");
+const opt = (k) => (args.includes(k) ? args[args.indexOf(k) + 1] : null);
+if (args.includes("--task") || args.includes("--tools")) {
+  const all = loadRows(opt("--results")), label = opt("--task") ?? opt("--tools"), vs = opt("--vs");
+  const mine = rowsOf(all, label, model), other = vs ? rowsOf(all, vs, model) : [];
+  for (const [l, r] of [[label, mine], ...(vs ? [[vs, other]] : [])]) if (!r.length) { console.error(`${l} 의 기록이 없음`); process.exit(1); }
+  const no = refusal(label, mine, vs, other);
+  if (no.length) { console.error([`판정하지 않는다: 같은 구성의 기록만 합치고 견줄 수 있다`, ...no.map((x) => `  ${x}`)].join("\n")); process.exit(1); }
+  console.log((args.includes("--task") ? taskReport(label, mine) : toolReport(label, mine, vs, other)).join("\n"));
+  process.exit(0);
+}
 const combo = args.includes("--suite") && args[args.indexOf("--suite") + 1] === "combo";
 if (args.includes("--suite") && args[args.indexOf("--suite") + 1] === "habit") { await habitReport(); process.exit(0); }
 const rows =fs.readFileSync(path.join(HERE, combo ? "results-combo.jsonl" : "results.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l))
@@ -22,6 +35,8 @@ if (args.includes("--gate")) {
   const baseline = fs.existsSync(bf) ? JSON.parse(fs.readFileSync(bf, "utf8")) : { accepted: [] };
   const mine = rows.filter((r) => r.label.startsWith(prefix));
   if (!mine.length) { console.error(`${prefix} 로 시작하는 기록이 없음`); process.exit(1); }
+  const mix = mixedConfig(mine);
+  if (mix.length) { console.error([`판정하지 않는다: ${prefix} 에 다른 구성의 기록이 섞여 있음`, ...mix.map((x) => `  ${x}`)].join("\n")); process.exit(1); }
   const g = gate(mine, baseline);
   const cost = mine.reduce((a, r) => a + (r.cost ?? 0), 0);
   const md = [`### skill 상황 시험 (${prefix}, ${mine[0].model})`, "", "| 시나리오 | 합격 | 반복 | 기준선 | skill 실행 (반복별) |", "| --- | --- | --- | --- | --- |",
@@ -53,6 +68,8 @@ console.log("\n합계");
 for (const l of labels) {
   const rs = rows.filter((x) => `${x.label} @${x.model}` === l);
   const sum = (k) => rs.reduce((a, r) => a + r[k], 0);
+  const mix = mixedConfig(rs);
+  if (mix.length) { console.error(`  ${l} 합계를 내지 않는다: 다른 구성의 기록이 섞여 있음 — ${mix.join(" · ")}`); process.exitCode = 1; continue; }
   if (combo) {
     console.log(`  ${l.padEnd(34)} 합격 ${rs.filter((r) => r.pass && (r.skillsUsed ?? 0) >= 2).length}/${rs.length}  결과 PASS ${rs.filter((r) => r.pass).length}  skill 실행 ${sum("skillsUsed")}/${sum("skillsExpected")}  요청 ${sum("requests")}  비용 ${sum("cost").toFixed(4)}  ${sum("seconds")}s`);
     continue;

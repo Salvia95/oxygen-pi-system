@@ -22,8 +22,7 @@ export PI_TELEMETRY=0
 export OXY_NODE="$OXY_HOME/runtime/node/node.exe"
 export OXY_PI_CLI="$(cygpath -m "$OXY_HOME/vendor/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js")"
 
-# --- npm: 폐쇄망에서 레지스트리 접속 시도로 멈추지 않도록 ---
-export npm_config_offline=true
+# --- npm: 업데이트 알림은 끈다. 오프라인 여부(npm_config_offline)는 oxy.env 를 읽은 뒤 아래에서 OXY_NETWORK 로 정한다 ---
 export npm_config_update_notifier=false
 
 # --- agent-browser: 소형 모델 컨텍스트 보호 (브라우저 선택은 맨 아래, oxy.env 의 OXY_BROWSER) ---
@@ -61,6 +60,15 @@ if [ -f "$OXY_HOME/agent/oxy.env" ]; then
   . "$OXY_HOME/agent/oxy.env"
   set +a
 fi
+
+# --- npm 오프라인: 폐쇄망에서 레지스트리 접속 시도로 멈추지 않도록 기본은 true. OXY_NETWORK=open 일 때만 false ---
+#   OXY_NETWORK 읽기는 installer/prompt-snapshots.mjs 의 normNetwork 와 같다: 앞뒤 공백을 빼고 소문자로 본 값이 open 일 때만 열림, 나머지는 닫힘.
+#   (값은 oxy.env 를 source 한 셸의 값이라 따옴표 · export · 뒤의 주석은 셸이 처리한다)
+_oxy_net="${OXY_NETWORK:-}"
+_oxy_net="${_oxy_net#"${_oxy_net%%[![:space:]]*}"}"
+_oxy_net="${_oxy_net%"${_oxy_net##*[![:space:]]}"}"
+if [[ "${_oxy_net,,}" == open ]]; then export npm_config_offline=false; else export npm_config_offline=true; fi
+unset _oxy_net
 
 # --- Java: JAVA_HOME 이 없거나 틀렸으면 실제 java 위치로 (Maven · Gradle · SQLcl 은 JAVA_HOME 을 그대로 믿는다) ---
 #   `which java` 는 Oracle 의 javapath 바로가기(…/Common Files/Oracle/Java/javapath)일 수 있어 dirname 으로 구하면 틀린다

@@ -63,6 +63,12 @@ chk "선택하지 않은 브라우저는 복사 안 함"       '[[ -f "$I/vendor
 chk "브라우저 선택 기록 (chromium)"           'grep -q "^OXY_BROWSER=chromium$" "$I/agent/oxy.env"'
 chk "skill 자동 활성화 (설치된 도구만)"        '[[ -f "$I/agent/skills/sql-querying/SKILL.md" && -f "$I/agent/skills/web-page-automation/SKILL.md" && ! -d "$I/agent/skill-library/../skills/nonexistent" ]]'
 chk "verify 통과 (FAIL 0)"               'grep -q "FAIL 0" "$SB/out.txt"'
+# ast-grep 은 필수 구성요소 (system-prompt-spec D7): 구성요소 화면에서 고르는 항목이 아니라 늘 설치되고 skill 도 켜진다
+chk "ast-grep 필수: 늘 설치 · skill 켜짐 · 구성요소 화면의 기본 도구 잠금 행"   '[[ -f "$I/bin/ast-grep.exe" && -f "$I/agent/skills/structural-code-search/SKILL.md" ]] && grep -q "기본 도구 1개" "$SB/out.txt" && grep -q "필수 6개 확인" "$SB/out.txt"'
+# 프롬프트 스냅숏 (system-prompt-spec §3): 설치가 모델이 읽는 글을 놓고 배포본 해시를 기록한다 (바뀐 것이 없으므로 스냅숏은 아직 없음)
+PS="$I/installer/prompt-snapshots.mjs"
+psnap() { "$NODE" "$(winpath "$PS")" "$@" --root "$(winpath "$I")"; }
+chk "프롬프트: 설치가 AGENTS.md · agents/*.md 를 놓고 해시를 기록 (스냅숏 없음)"   '[[ -f "$I/agent/AGENTS.md" && -f "$I/agent/agents/scout.md" && "$(jq -r ".shipped | keys | length" "$I/agent/prompt-snapshots/state.json" | tr -d "\r")" -ge 4 && "$(psnap list)" == "스냅숏이 없습니다" ]]'
 # 터미널 글꼴 D2Coding (§12): 등록 항목 작업 앞의 작업 줄, 설치 기록(reg.font), WT 프로필의 font.face
 chk "글꼴: 작업 줄 '새로 설치' (PATH 등록보다 앞)"   '[[ -n $(grep -n "✓ 글꼴 설치 (D2Coding)  새로 설치" "$SB/out.txt" | head -1) ]] && [[ $(grep -n "✓ 글꼴 설치 (D2Coding)" "$SB/out.txt" | head -1 | cut -d: -f1) -lt $(grep -n "✓ PATH 등록" "$SB/out.txt" | head -1 | cut -d: -f1) ]]'
 chk "글꼴: 설치 기록 font (version · 파일 2개) + sandbox 글꼴 목록"   '[[ "$(jq -r "(.font.version // \"\") + \" \" + (.font.files | length | tostring)" "$SB/AppData/oxygen-pi/install.json" | tr -d "\r")" =~ ^[0-9.]+\ 2$ && "$(jq -r .registered "$SB/fonts.json" | tr -d "\r")" == user ]]'
@@ -88,7 +94,20 @@ jq 'del(.profiles[0].colorScheme) | del(.schemes)' "$WTF" > "$SB/wt.stale" && cp
 echo '{}' > "$SHORTCUT"
 #    예전 pi 가 남긴 패키지 폴더(새 번들에는 없음)를 심어 둔다: 업데이트는 vendor/pi 를 지우고 새로 복사한다 (upgrade-check-spec §8.4)
 mkdir -p "$I/vendor/pi/node_modules/oxy-stale-test" && echo '{"name":"oxy-stale-test","version":"0.0.1"}' > "$I/vendor/pi/node_modules/oxy-stale-test/package.json"
+#    예전에 ast-grep 을 고르지 않은 설치 (파일 · skill 없음) 도 새 번들로 업데이트하면 ast-grep 이 들어가고 skill 이 켜진다 (필수가 된 구성요소)
+rm -f "$I/bin/ast-grep.exe" && rm -rf "$I/agent/skills/structural-code-search"
+#    프롬프트 파일: scout.md 는 사용자가 고침, worker.md 는 예전 배포본 그대로(새 번들의 것과 다름), OXY_NETWORK=open 을 손으로 적음
+echo "# MY EDIT" >> "$I/agent/agents/scout.md"
+echo "old worker" > "$I/agent/agents/worker.md"
+"$NODE" --input-type=module -e "const m=await import(process.argv[1]); const fs=await import('node:fs'); const p=process.argv[2]; const st=JSON.parse(fs.readFileSync(p,'utf8')); st.shipped['agents/worker.md']=m.hashOf('agents/worker.md','old worker\n'); fs.writeFileSync(p, JSON.stringify(st));" \
+  "$(winpath "$PS" | sed 's|^|file:///|')" "$(winpath "$I/agent/prompt-snapshots/state.json")"
+echo "OXY_NETWORK=open" >> "$I/agent/oxy.env"
 run "업데이트" "$NODE" 3 "" 1 2 ""
+S1=$(psnap list --json | jq -r '.[0].id' | tr -d '\r')
+chk "프롬프트: 고친 scout.md 는 업데이트 뒤에도 그대로, 배포한 그대로인 worker.md 는 새 버전으로"   'grep -q "^# MY EDIT$" "$I/agent/agents/scout.md" && cmp -s "$I/agent/agents/worker.md" "$OXY_HOME/agent/agents/worker.md"'
+chk "프롬프트: 스냅숏에 바뀌기 전 worker.md · 고친 scout.md · 새 버전(incoming)"   '[[ -n "$S1" ]] && grep -q "old worker" "$I/agent/prompt-snapshots/$S1/agents/worker.md" && grep -q "^# MY EDIT$" "$I/agent/prompt-snapshots/$S1/agents/scout.md" && ! grep -q "MY EDIT" "$I/agent/prompt-snapshots/$S1/incoming/agents/scout.md"'
+chk "프롬프트: OXY_NETWORK=open 이면 업데이트 뒤 AGENTS.md 의 네트워크 줄이 따라가고, 파일은 여전히 배포한 그대로"   'grep -q "Internet access is available" "$I/agent/AGENTS.md" && ! grep -q "No internet access" "$I/agent/AGENTS.md" && [[ "$(jq -r ".files[\"AGENTS.md\"].action" "$I/agent/prompt-snapshots/$S1/snapshot.json" | tr -d "\r")" == current ]]'
+chk "업데이트: 고르지 않았던 ast-grep (필수) 이 설치되고 skill 이 켜짐 · 새 구성요소 화면 없음"   '[[ -f "$I/bin/ast-grep.exe" && -f "$I/agent/skills/structural-code-search/SKILL.md" ]] && ! grep -q "새로 추가된 구성요소" "$SB/out.txt"'
 chk "업데이트: vendor/pi 를 바꿔 넣음 (예전 패키지 폴더 없음 · pi 실행)"   '[[ ! -e "$I/vendor/pi/node_modules/oxy-stale-test" ]] && [[ "$(cd "$SB" && env -u TMUX bash "$I/oxy" --no-mux --version </dev/null 2>&1 | tail -1)" == "$ver" ]]'
 chk "업데이트: WT 프로필 다시 씀 (colorScheme 복원 · 셸 유지)"   '[[ $(jq -r ".profiles[0].colorScheme + \" \" + .schemes[0].background" "$WTF") == "Oxygen #141A17" ]] && grep -q "bash.exe.*env.sh" "$WTF"'
 chk "업데이트: 바탕화면 바로가기 다시 씀"            '[[ -n $(jq -r ".target // empty" "$SHORTCUT") ]]'
@@ -103,7 +122,13 @@ chk "업데이트: 설치 폴더에 PATCH_NOTES.md · 완료 화면에 패치 �
 
 # 2-1) 설치 폴더에서 넘어온 새 번들 (`install.cmd --update`, §13): 메뉴 · 패치 노트 · 확인 없이 바로 업데이트 흐름
 #      입력: 2 상태 점검 건너뛰기 / 종료 (이 번들 = 저장소, 설치 폴더와 다르다)
+#      기록(state.json)이 없는 예전 설치: 고친 scout.md 는 한 번만 스냅숏에 남기고 새 버전으로 바뀐다. 그 스냅숏으로 되돌리면 고친 파일이 돌아온다
+rm -f "$I/agent/prompt-snapshots/state.json"
 RUN_ARGS="--update" run "업데이트 (--update 로 시작)" "$NODE" 2 ""
+S2=$(psnap list --json | jq -r '.[0].id' | tr -d '\r')
+chk "프롬프트: 기록 없는 예전 설치는 한 번 스냅숏을 남기고 새 버전으로 (고친 파일은 스냅숏에)"   '[[ "$S2" != "$S1" ]] && ! grep -q "MY EDIT" "$I/agent/agents/scout.md" && grep -q "^# MY EDIT$" "$I/agent/prompt-snapshots/$S2/agents/scout.md" && [[ -f "$I/agent/prompt-snapshots/state.json" ]]'
+psnap restore "$S2" --yes > "$SB/restore.txt" 2>&1
+chk "프롬프트: restore 로 고친 scout.md 가 돌아오고, 되돌리기 전 상태도 스냅숏에 남음"   'grep -q "^# MY EDIT$" "$I/agent/agents/scout.md" && [[ "$(psnap list --json | jq -r "length" | tr -d "\r")" -ge 3 ]] && grep -q "되돌렸습니다" "$SB/restore.txt"'
 chk "--update: 메뉴 · 패치 노트 · 확인 없이 업데이트 진행"   '[[ $RC == 0 ]] && ! grep -q "어떤 작업을 할까요" "$SB/out.txt" && ! grep -q "업데이트할까요" "$SB/out.txt" && ! grep -qE "v[0-9.]+ 패치 노트$" "$SB/out.txt" && grep -q "업데이트하는 중입니다" "$SB/out.txt" && grep -q "✓ 파일 복사" "$SB/out.txt" && grep -q "✓ 업데이트를 마쳤습니다" "$SB/out.txt"'
 chk "--update: 완료 화면에 패치 노트 행"   'grep -qE "^ +패치 노트 +.*PATCH_NOTES\.md$" "$SB/out.txt"'
 

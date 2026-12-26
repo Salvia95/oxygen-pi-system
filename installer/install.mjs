@@ -21,6 +21,7 @@ import {
 import {
   CATALOG, GROUPS, MULTIPLEXERS, OPTIONAL, browserChoices, checkArchive, findArchives, hasComponent, installOptional, isInstalled, readLock, syncSkills,
 } from "./components.mjs";
+import * as prompts from "./prompt-snapshots.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const argSandbox = (() => { const i = process.argv.indexOf("--sandbox"); return i > 0 ? resolve(process.argv[i + 1]) : null; })();
@@ -1170,6 +1171,8 @@ function writeSiteConfig(installDir, state) {
   const n = renderConfig(agent, vars).length;
   // 설치된 구성요소에 해당하는 skill 만 켠다 (사용자가 끈 OXY_SKILLS_OFF 는 제외)
   state.skills = syncSkills(installDir, agent, { browser: vars.OXY_BROWSER, off: vars.OXY_SKILLS_OFF });
+  // AGENTS.md 의 네트워크 줄을 OXY_NETWORK 에 맞춘다 (배포한 문구 그대로인 줄만. 결과: state.networkLine)
+  state.networkLine = prompts.applyNetwork(agent, vars.OXY_NETWORK);
   return n;
 }
 
@@ -1207,15 +1210,19 @@ function setInstallInterrupt() {
 
 /** 번들 → 설치 폴더 복사 (진행률 숫자). 복사 전에 설치 표시(partial)를 쓴다 */
 async function copyFiles(state) {
+  // 모델이 읽는 글은 복사가 덮어쓰지 않는다 (COPY_EXCLUDE). 복사하기 전에 스냅숏을 남기고, 복사가 끝난 뒤에 파일마다 놓는다
+  const fromVersion = sys.readMarker(state.installDir)?.version ?? null;
   await ui.task("설치 정보 기록", async () => { mkdirSync(state.installDir, { recursive: true }); sys.writeMarker(state.installDir, { partial: true }); });
   await ui.task("파일 복사", async (update) => {
     let at = "";
     try {
+      const job = prompts.prepare({ bundleRoot: ROOT, installRoot: state.installDir, fromVersion, toVersion: VERSION });
       const n = await sys.copyBundle(state.installDir, (d, t) => {
         const pct = Math.floor((d / t) * 100);
         at = `${num(d)}/${num(t)}`;
         update(`${at} (${pct}%)`, pct);
       }, copyExcludes(state));
+      state.promptResult = prompts.commit(job);
       return `${num(n)}개`;
     } catch (e) { e.stoppedAt = at ? `${at}에서 중단` : ""; throw e; }
   });
@@ -1243,7 +1250,7 @@ async function install(state) {
   const reg = sys.loadRegistry() ?? {};
   try {
     if (state.copy) await copyFiles(state);
-    else await ui.task("설치 정보 기록", async () => sys.writeMarker(state.installDir));
+    else await ui.task("설치 정보 기록", async () => { sys.writeMarker(state.installDir); prompts.recordInPlace({ installRoot: state.installDir, version: VERSION }); });
     await applyOptional(state);
     await ui.task("설정 파일 생성", async () => `${writeSiteConfig(state.installDir, state)}개 파일`);
     await applyIntegrations(state, reg, { font: true });
@@ -1640,7 +1647,7 @@ async function main() {
 export {
   ui, sys, ROOT, VERSION, setFrame, finishWithVerify, reconfigure, stateFromInstall, writeSiteConfig, INTEGRATIONS, INTEGRATION_NAMES,
   stepSqlcl, stepBrowser, stepLlm, stepModel, stepGitlab, stepIntegrate, stepRegister, stepShell, stepMux, muxName,
-  applyOptional, applyIntegrations, editTarget, migrateInstalled, pickThinking, kOf, THINKING_HINT,
+  applyOptional, applyIntegrations, editTarget, migrateInstalled, pickThinking, kOf, THINKING_HINT, componentRows, copyExcludes,
 };
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {

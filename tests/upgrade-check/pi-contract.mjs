@@ -82,6 +82,67 @@ export async function promptProblems(prompt, sections) {
   return out;
 }
 
+/**
+ * 사용자 지정 시스템 프롬프트(SYSTEM.md)가 바꾸는 것 · 남기는 것 (docs/system-prompt-spec.md §3 · §7 단계 2, oxy-system-prompt 가 기대는 것) → "PASS …" | "FAIL …" 줄
+ *   sp: pi 의 system-prompt 모듈 · src: { resourceLoader, args } 소스 글 (--system-prompt 가 경로를 받는지, SYSTEM.md 를 어디서 찾는지)
+ */
+export function customPromptLines(sp, src = {}) {
+  const lines = [];
+  const pass = (m) => lines.push(`PASS ${m}`);
+  const fail = (m) => lines.push(`FAIL ${m}`);
+  const cwd = join(tmpdir(), "oxy-contract-cwd");
+  const input = {
+    cwd, customPrompt: "CUSTOM-PREAMBLE", selectedTools: ["read", "bash"], hiddenTools: [], toolSnippets: { read: "READ-SNIPPET" },
+    appendSystemPrompt: "APPENDED", contextFiles: [{ path: "/p/AGENTS.md", content: "CTX" }],
+    skills: [{ name: "s1", description: "d1", filePath: "/s/SKILL.md", baseDir: "/s", disableModelInvocation: false }],
+    sections: { tools: "OXY-TOOLS", cli_programs: "OXY-CLI", docs: "OXY-DOCS" },
+  };
+  let s = null;
+  try { s = sp.buildSystemPromptSections(input); } catch (err) { fail(`SYSTEM.md: 프롬프트 섹션을 만들지 못함 (${String(err?.message ?? err).split("\n")[0]})`); return lines; }
+  const wrap = (n, c) => `<${n}>\n${c}\n</${n}>`;
+  const bad = [];
+  if (s.preamble !== "CUSTOM-PREAMBLE") bad.push("사용자 지정 프롬프트가 preamble 이 아님");
+  for (const n of ["rules"]) if (n in s) bad.push(`pi 의 ${n} 섹션이 사용자 지정 프롬프트에도 남음`);
+  if (s.tools !== wrap("tools", "OXY-TOOLS")) bad.push("확장이 넣은 tools 가 pi 의 기본 tools 를 대신하지 않음");
+  if (s.docs !== wrap("docs", "OXY-DOCS")) bad.push("확장이 넣은 docs 가 pi 의 기본 docs 를 대신하지 않음");
+  if (s.cli_programs !== wrap("cli_programs", "OXY-CLI")) bad.push("확장이 정한 이름의 섹션(cli_programs)이 붙지 않음");
+  for (const n of ["addendum", "project_context", "skills", "cwd"]) if (!(n in s)) bad.push(`${n} 섹션이 사라짐`);
+  if (s.project_context && !s.project_context.includes("CTX")) bad.push("project_context 에 AGENTS.md 글이 없음");
+  if (s.skills && !s.skills.includes("<name>s1</name>")) bad.push("skills 에 skill 목록이 없음");
+  if (bad.length) bad.forEach((m) => fail(`SYSTEM.md: ${m}`));
+  else pass("SYSTEM.md: 사용자 지정 프롬프트 = preamble, rules 없음, 확장의 tools · docs · cli_programs 가 붙고 addendum · project_context · skills · cwd 가 남음");
+
+  // 확장의 tools 섹션은 getter 다: 같은 입력으로 두 번 만들고 그 사이에 값을 바꿨을 때 두 번째 결과가 바뀌어야 한다
+  //   (섹션을 처음 한 번 읽어 굳히는 pi 는 켜진 도구를 따라가지 못한다). 한계: 모델의 둘째 걸음부터는 pi 가 getter 를 글로 굳힌다 (oxy-system-prompt.ts 머리말)
+  let value = "before";
+  const live = { ...input, sections: Object.defineProperty({ ...input.sections }, "tools", { get: () => value, enumerable: true, configurable: true }) };
+  const first = sp.buildSystemPromptSections(live).tools;
+  value = "after";
+  const second = sp.buildSystemPromptSections(live).tools;
+  if (first !== wrap("tools", "before") || second !== wrap("tools", "after")) fail("SYSTEM.md: 섹션을 getter 로 주면 pi 가 프롬프트를 만들 때마다 읽어야 하는데 그렇지 않음 (oxy-system-prompt 의 tools 가 켜진 도구를 따라가지 못한다)");
+  else pass("SYSTEM.md: getter 로 준 섹션은 프롬프트를 만들 때마다 읽힘");
+  if (src.dts !== undefined) {
+    const lack = [["getActiveTools", declared(src.dts, "getActiveTools")], ["before_agent_start 이벤트", src.dts.includes('on(event: "before_agent_start"')], ["systemPromptOptions", declared(src.dts, "systemPromptOptions")]].filter(([, ok]) => !ok).map(([n]) => n);
+    if (lack.length) fail(`SYSTEM.md: pi 의 선언에 없음: ${lack.join(", ")} (oxy-system-prompt 가 기댄다)`);
+    else pass("SYSTEM.md: pi 가 getActiveTools · before_agent_start 이벤트 · systemPromptOptions 를 선언함");
+  }
+
+  const o = typeof sp.normalizeBuildSystemPromptOptions === "function" ? sp.normalizeBuildSystemPromptOptions(input) : null;
+  const need = ["customPrompt", "selectedTools", "hiddenTools", "toolSnippets", "skills", "sections"];
+  const lack = o ? need.filter((k) => !(k in o)) : need;
+  if (lack.length) fail(`SYSTEM.md: systemPromptOptions 에 없는 필드 ${lack.join(", ")} (oxy-system-prompt 가 읽는다)`);
+  else pass(`SYSTEM.md: systemPromptOptions 필드 ${need.join(" · ")} 있음`);
+
+  const loader = src.resourceLoader ?? "";
+  if (!/function resolvePromptInput[\s\S]*?existsSync\(input\)[\s\S]*?readFileSync\(input/.test(loader)) fail("SYSTEM.md: --system-prompt 가 파일 경로를 읽는 처리(resolvePromptInput)가 없음 (역할 프롬프트를 파일로 넘긴다)");
+  else pass("SYSTEM.md: --system-prompt 는 파일 경로를 받으면 그 글을 읽음");
+  if (!/arg === "--system-prompt"/.test(src.args ?? "")) fail("SYSTEM.md: --system-prompt 인자가 없음");
+  else pass("SYSTEM.md: --system-prompt 인자 있음");
+  if (!/discoverSystemPromptFile\(\)[\s\S]*?join\(this\.agentDir, "SYSTEM\.md"\)/.test(loader)) fail("SYSTEM.md: pi 가 <agentDir>/SYSTEM.md 를 찾지 않음");
+  else pass("SYSTEM.md: pi 는 <agentDir>/SYSTEM.md 를 찾음");
+  return lines;
+}
+
 /** C4 (§8.2): 번들 Node 가 npm 패키지마다 engines.node 를 만족하는지 → "PASS …" | "FAIL …" | "SKIP …" 줄
  *  packages: [{ label, version, engines, present }] · satisfies: semver.satisfies */
 export function enginesLines(nodeVersion, packages, satisfies) {
@@ -217,6 +278,12 @@ export async function checkContract({
       if (problems.length) problems.forEach(fail);
       else pass("prompt-trim: `- Additional docs:` 줄 · docs 섹션 있음");
     } finally { rmSync(cwd, { recursive: true, force: true }); }
+  }
+
+  // 4b) SYSTEM.md (사용자 지정 프롬프트)가 바꾸는 것 · 남기는 것: oxy-system-prompt · oxy-jobs 의 조립이 기대는 것
+  if (sp) {
+    const dist = (...p) => { try { return readFileSync(join(coding.dir, "dist", ...p), "utf8"); } catch { return ""; } };
+    lines.push(...customPromptLines(sp, { resourceLoader: dist("core", "resource-loader.js"), args: dist("cli", "args.js"), dts }));
   }
 
   // 5) C5 (§8.3): defaultTools · subagent tools 의 이름이 pi 내장 도구나 extension 등록 도구에 있는지

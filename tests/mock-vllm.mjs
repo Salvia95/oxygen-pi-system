@@ -20,6 +20,15 @@ const markOf = (body, name = "bg-mark") => {
   }
   return "900";
 };
+// 이어서 시키기 시나리오의 값: 가장 최근 user 메시지의 `scenario:<이름> <값> <값>...`
+const wordsOf = (body, name) => {
+  for (let i = body.messages.length - 1; i >= 0; i--) {
+    if (body.messages[i].role !== "user") continue;
+    const m = contentText(body.messages[i].content).match(new RegExp(`scenario:${name}((?:\\s+\\S+)*)`));
+    if (m) return m[1].trim().split(/\s+/).filter(Boolean);
+  }
+  return [];
+};
 const SCENARIOS = {
   env: [bash("echo hello-from-$(uname -o) && pwd && which fd jq sql glab")],
   "offline-install": [bash("npm install lodash")],
@@ -72,6 +81,9 @@ const SCENARIOS = {
   "sub-bg-mark": [{ tool: "subagent", args: (body) => ({ agent: "worker", task: `scenario:bg-mark ${markOf(body, "sub-bg-mark")}`, wait: false }) }, { text: "Delegated a marked shell." }],
   // oxy-jobs: subagent (자식 pi 의 첫 메시지 "Task: scenario:env ..." 도 env 시나리오로 응답)
   "sub-sync": [{ tool: "subagent", args: { agent: "scout", task: "scenario:env check the environment" } }],
+  // SYSTEM.md 방식의 역할별 프롬프트 확인 (tests/e2e-mock.sh): 세 역할을 한 번씩 띄운다 (자식은 env 시나리오로 응답)
+  "sub-review": [{ tool: "subagent", args: { agent: "reviewer", task: "scenario:env review check" } }],
+  "sub-work": [{ tool: "subagent", args: { agent: "worker", task: "scenario:env work check" } }],
   "sub-par": [{ tool: "subagent", args: { tasks: [
     { agent: "scout", task: "scenario:env A" }, { agent: "scout", task: "scenario:env B" }, { agent: "scout", task: "scenario:env C" },
   ] } }],
@@ -142,6 +154,42 @@ const SCENARIOS = {
   "sub-async": [{ tool: "subagent", args: { agent: "scout", task: "scenario:env async check", wait: false } }, { text: "Delegated; waiting." }],
   // Job Monitor 의 Subagent 구역: worker(subagent)가 백그라운드 셸을 띄운다 → 본 대화의 실행 폴더 sub/<작업 id>/state.json (docs/jobs-view-spec.md §3)
   "sub-bg": [{ tool: "subagent", args: { agent: "worker", task: "scenario:bg-child run", wait: false } }, { text: "Delegated with a shell." }],
+  // 끝난 subagent 에 이어서 시키기 (OXY_SUBAGENT_RESUME=on, docs/system-prompt-spec.md §3). 값은 시나리오 이름 뒤에: sub-first <표식> [역할] · sub-resume <번호> <표식> · sub-resume-sleep <번호> <sleep 표식>
+  "sub-first": [{ tool: "subagent", args: (body) => { const [tag, agent] = wordsOf(body, "sub-first"); return { agent: agent ?? "scout", task: `scenario:env ${tag}` }; } }],
+  "sub-resume": [{ tool: "subagent", args: (body) => { const [id, tag] = wordsOf(body, "sub-resume"); return { resume: id, task: `scenario:env ${tag}` }; } }],
+  // 이어서 한 helper 가 표식 sleep 을 background 로 띄운다 (자식은 bg-mark 시나리오로 응답: 표식은 시험마다 달라 시험이 자기 sleep 만 세고 정리한다)
+  "sub-resume-sleep": [{ tool: "subagent", args: (body) => { const [id, mark] = wordsOf(body, "sub-resume-sleep"); return { resume: id, task: `scenario:bg-mark ${mark}`, wait: false }; } }, { text: "Resumed in the background." }],
+  // 비대화형(-p)에서 한 번에: 첫 helper 가 끝나면 같은 줄기에 이어서 시킨다
+  "sub-resume-pair": [
+    { tool: "subagent", args: { agent: "scout", task: "scenario:env pair-first" } },
+    { tool: "subagent", args: { resume: "job-1", task: "scenario:env pair-second" } },
+    { text: "pair checked" },
+  ],
+  // 다시 연 대화(-c): 예전 번호는 모르는 번호이고, 새 helper 는 예전 번호 다음부터 센다
+  "sub-reopen": [
+    { tool: "subagent", args: { resume: "job-1", task: "scenario:env reopen-old" } },
+    { tool: "subagent", args: { agent: "scout", task: "scenario:env reopen-new" } },
+    { text: "reopen checked" },
+  ],
+  // 한 번의 모델 걸음에서 같은 줄기에 이어서 시키기를 두 번: 하나는 하고 하나는 거절된다
+  "sub-resume-dup": [
+    { tool: "subagent", args: { agent: "scout", task: "scenario:env dup-first" } },
+    { calls: [{ tool: "subagent", args: { resume: "job-1", task: "scenario:env dup-a" } }, { tool: "subagent", args: { resume: "job-1", task: "scenario:env dup-b" } }] },
+    { text: "dup checked" },
+  ],
+  // 답이 없이 끝나는 helper (실패 Job): 이어서 시킬 수 있는지 본다
+  "env-empty": [{ text: "" }],
+  "sub-first-empty": [{ tool: "subagent", args: (body) => ({ agent: "scout", task: `scenario:env-empty ${wordsOf(body, "sub-first-empty")[0]}` }) }],
+  // 자식의 컨텍스트가 절반을 넘게 참 (usage = prompt_tokens, 창은 131072): 결과에 새로 띄우라는 한 줄
+  "env-big": [{ ...bash("echo big-context"), usage: 90000 }, { text: "big done" }],
+  "sub-big": [{ tool: "subagent", args: { agent: "scout", task: "scenario:env-big fill" } }, { text: "big checked" }],
+  // 실행 중인 helper 에 이어서 시키기는 거절된다: 첫 helper 를 기다리지 않고 바로 이어서 시킨다. agent 를 함께 주는 것도 거절
+  "sub-resume-busy": [
+    { tool: "subagent", args: { agent: "scout", task: "scenario:env busy-first", wait: false } },
+    { tool: "subagent", args: { resume: "job-1", task: "scenario:env busy-second" } },
+    { tool: "subagent", args: { resume: "job-1", agent: "scout", task: "scenario:env busy-third" } },
+    { text: "busy checked" },
+  ],
   "bg-child": [{ tool: "background", args: { action: "start", command: `echo child-bg-started; sleep ${process.env.MOCK_SLEEP ?? "41"}; echo child-bg-never` } }, { text: "child waiting" }],
 };
 

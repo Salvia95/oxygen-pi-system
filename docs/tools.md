@@ -22,7 +22,7 @@ Oxygen Pi System 번들에 넣을 수 있는 도구입니다. 번들을 만들 �
 | | psmux | 선택 | 입력을 기다리는 프로그램 조작, 모니터 창 (Windows용 tmux 호환 멀티플렉서) | `terminal-session-control` |
 | repository | glab | 선택 | GitLab 머지 요청, 이슈, 파이프라인 | `gitlab-workflow` |
 | | gh | 선택 | GitHub PR, 이슈, Actions | `github-workflow` |
-| code-intel | ast-grep | 선택 | 문법 구조로 코드 찾기, 여러 곳 일괄 수정 | `structural-code-search` |
+| code-intel | ast-grep | 필수 | 문법 구조로 코드 찾기, 여러 곳 일괄 수정 | `structural-code-search` |
 | | graphin | 선택 (직접 빌드) | 코드 그래프 검색 MCP 서버. Windows 릴리스가 없어 직접 빌드한 실행 파일을 넣습니다 | `code-graph-search` |
 | internet-browsing | agent-browser | 선택 (추천) | 웹 페이지 조작, 화면 확인, 폼 제출 | `web-page-automation` |
 | | obscura | 선택 | 웹 페이지 내용 읽기와 수집 | `web-page-reading` |

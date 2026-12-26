@@ -37,6 +37,8 @@ export interface JobSnapshot {
   result: string | null; // subagent 최종 답변 앞부분
   /** 시스템이 끝낸 이유 (예: "time limit 60m"). 모니터는 모르는 필드를 무시한다 */
   reason?: string;
+  /** 이어서 한 subagent 가 이은 앞 Job 의 번호 (모니터는 모르는 필드를 무시한다) */
+  resumes?: string;
   /** 지금 멈춘 것으로 의심되는 실행 중인 작업 (주기 점검이 계산하고 출력 · 진행이 돌아오면 풀린다) */
   suspect?: SuspectS;
 }

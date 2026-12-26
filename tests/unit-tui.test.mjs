@@ -807,3 +807,93 @@ test("실행 제한: 새 행의 관련 정보 · 결과 줄 · 문구 폭 (74칸
   for (const s of lines) if (s !== keepWhy) assert.ok(displayWidth(s) <= 74, `${displayWidth(s)}칸: ${s}`);
   assert.equal(Math.max(...LIMITS.map((l) => displayWidth(l.label))), displayWidth("백그라운드 작업 동시 실행 수"), "레이블 열의 폭은 그대로");
 });
+
+// ---------------------------------------------------------------- ast-grep 은 필수 구성요소 (docs/system-prompt-spec.md D7)
+test("ast-grep 필수: manifest 의 role, 번들링 검사가 읽는 status 줄, 구성요소 화면의 잠금 행", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const { readLock } = await import("../installer/components.mjs");
+  const { componentRows } = await import("../installer/install.mjs");
+  const repo = join(import.meta.dirname, "..");
+  const entry = readLock(repo).find((e) => e.name === "ast-grep");
+  assert.deepEqual([entry.role, entry.required], ["required", true]);
+  // package-bundle.sh 는 이 줄의 두 번째 열(role)이 required 이고 설치 확인 파일이 없으면 zip 을 만들지 않는다
+  const st = spawnSync(process.execPath, [join(repo, "installer", "components.mjs"), "status", "--root", repo], { encoding: "utf8" });
+  assert.match(st.stdout, /^ast-grep\trequired\t[01]\t0\t\d/m);
+  // 설치 화면: 별도 선택 행은 없고 '기본 도구' 잠금 행에 들어간다 (rg · fd · jq 와 같다)
+  const rows = componentRows({});
+  assert.ok(!rows.some((r) => r.value === "ast-grep"), "선택 행이 남음");
+  assert.ok(rows.some((r) => r.value === "__core" && r.locked && r.hint === "ast-grep"), "기본 도구 잠금 행에 없음");
+  assert.ok(rows.some((r) => r.value === "__core" && r.locked && r.hint.split(", ").includes("rg")));
+});
+
+test("ast-grep 필수, 업데이트: 예전에 고르지 않은 설치도 새 번들의 ast-grep.exe 와 skill 이 들어간다", async () => {
+  const { createSystem } = await import("../installer/system.mjs");
+  const { readLock, syncSkills } = await import("../installer/components.mjs");
+  const { copyExcludes } = await import("../installer/install.mjs");
+  const repo = join(import.meta.dirname, "..");
+  const box = mkdtempSync(join(tmpdir(), "oxy-agrep-"));
+  const put = (p, text = "x") => { mkdirSync(join(p, ".."), { recursive: true }); writeFileSync(p, text); };
+  try {
+    const root = join(box, "bundle");
+    put(join(root, "manifest", "tools.lock.tsv"), readFileSync(join(repo, "manifest", "tools.lock.tsv"), "utf8"));
+    put(join(root, "bin", "ast-grep.exe"), "new");
+    put(join(root, "bin", "just.exe"), "new");
+    put(join(root, "bin", "fd.exe"));
+    put(join(root, "agent", "skill-library", "structural-code-search", "SKILL.md"), "skill");
+    // 예전 설치: ast-grep 을 고르지 않아 파일도 skill 도 없다
+    const dest = join(box, "install");
+    put(join(dest, "bin", "fd.exe"));
+    put(join(dest, "agent", "oxy.env"), "OXY_SKILLS_OFF=");
+    // 새 번들 화면에서 고른 구성요소는 필수 + 새로 고른 것 (필수 행은 늘 들어간다): 구성요소를 하나도 더 고르지 않아도 ast-grep 은 복사 대상이다
+    const required = readLock(root).filter((e) => e.required).map((e) => e.name);
+    assert.ok(required.includes("ast-grep"));
+    const ex = copyExcludes({ components: required });
+    assert.ok(!ex.includes("bin/ast-grep.exe"), "필수인데 복사 제외");
+    assert.ok(ex.includes("bin/just.exe"), "고르지 않은 선택 구성요소는 계속 제외");
+    await createSystem({ root, sandbox: join(box, "sb") }).copyBundle(dest, () => {}, ex);
+    assert.equal(readFileSync(join(dest, "bin", "ast-grep.exe"), "utf8"), "new");
+    assert.ok(!existsSync(join(dest, "bin", "just.exe")));
+    // 설정 파일을 다시 만드는 단계(syncSkills)가 설치 폴더의 skill 을 켠다
+    assert.ok(!existsSync(join(dest, "agent", "skills", "structural-code-search")));
+    assert.deepEqual(syncSkills(dest, join(dest, "agent")), ["structural-code-search"]);
+    assert.ok(existsSync(join(dest, "agent", "skills", "structural-code-search", "SKILL.md")));
+    // 업데이트 화면에서 새 구성요소를 고르지 않아도(components 없음) 제외 목록은 비어 ast-grep 이 복사된다
+    assert.deepEqual(copyExcludes({}).filter((p) => p.includes("ast-grep")), []);
+  } finally { rmSync(box, { recursive: true, force: true }); }
+});
+
+test("ast-grep 필수, 저장된 선택: ast-grep 이 빠진 .oxy-selection 을 읽어도 선택 결과에 ast-grep 이 있고 다시 저장된다", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const repo = join(import.meta.dirname, "..");
+  const box = mkdtempSync(join(tmpdir(), "oxy-sel-"));
+  try {
+    mkdirSync(join(box, "manifest"));
+    writeFileSync(join(box, "manifest", "tools.lock.tsv"), readFileSync(join(repo, "manifest", "tools.lock.tsv"), "utf8"));
+    writeFileSync(join(box, ".oxy-selection"), "node\npi\nfd\nrg\njq\nhurl\n");   // 옛 번들에서 저장된 선택
+    const out = join(box, "out.txt");
+    const r = spawnSync(process.execPath, [join(repo, "installer", "select-components.mjs"), "--out", out, "--root", box],
+      { input: "\n", encoding: "utf8", env: { ...process.env, OXY_TUI: "line" }, timeout: 30000 });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const picked = readFileSync(out, "utf8").split("\n").filter(Boolean);
+    assert.ok(picked.includes("ast-grep"), "필수인데 선택 결과에 없음");
+    assert.ok(picked.includes("hurl"), "저장된 선택은 유지");
+    assert.ok(!picked.includes("just"));
+    assert.ok(readFileSync(join(box, ".oxy-selection"), "utf8").split("\n").includes("ast-grep"));
+  } finally { rmSync(box, { recursive: true, force: true }); }
+});
+
+test("ast-grep 필수, 옛 번들: ast-grep.exe 가 없으면 '번들에 없는 필수 파일' 로 알린다", async () => {
+  const { createSystem } = await import("../installer/system.mjs");
+  const repo = join(import.meta.dirname, "..");
+  const box = mkdtempSync(join(tmpdir(), "oxy-old-"));
+  const put = (p) => { mkdirSync(join(p, ".."), { recursive: true }); writeFileSync(p, "x"); };
+  try {
+    const root = join(box, "bundle");
+    put(join(root, "manifest", "tools.lock.tsv"));
+    writeFileSync(join(root, "manifest", "tools.lock.tsv"), readFileSync(join(repo, "manifest", "tools.lock.tsv"), "utf8"));
+    const sys = createSystem({ root, sandbox: join(box, "sb") });
+    assert.ok(sys.missingBundleFiles().includes("bin/ast-grep.exe"), "옛 번들인데 알리지 않음");
+    put(join(root, "bin", "ast-grep.exe"));
+    assert.ok(!sys.missingBundleFiles().includes("bin/ast-grep.exe"));
+  } finally { rmSync(box, { recursive: true, force: true }); }
+});

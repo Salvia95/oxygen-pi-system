@@ -16,6 +16,11 @@ export function docsPointer(systemPrompt: string): string | undefined {
   const dir = systemPrompt.match(/^- Additional docs: (.+)$/m)?.[1]?.trim().replace(/\\/g, "/").replace(/\/+$/, "");
   if (!dir) return undefined;
   const examples = systemPrompt.match(/^- Examples: (\S+)/m)?.[1]?.replace(/\\/g, "/").replace(/\/+$/, "");
+  return docsLine(dir, examples);
+}
+
+/** 문서 폴더(와 예제 폴더)로 만든 한 문단. oxy-system-prompt 의 docs 섹션도 이것을 쓴다 */
+export function docsLine(dir: string, examples?: string): string {
   return (
     `Pi harness docs — read only when the user asks about pi itself: ${dir}/<topic>.md ` +
     `(extensions, skills, prompt-templates, themes, tui, keybindings, settings, sdk, custom-provider, models, packages, environment-variables, mcp, codemode)` +

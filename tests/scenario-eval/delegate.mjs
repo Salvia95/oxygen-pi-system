@@ -32,7 +32,7 @@ function javaClass(pkg, name, body, imports = []) {
 }
 
 /** habit 프로젝트 + 모듈 4개(파일 56개). 연체 판정은 정해진 파일에만 심고 나머지는 비슷하게 생긴 잡음이다 */
-function makeBigProject(dir, root) {
+export function makeBigProject(dir, root) {
   makeProject(dir, root);
   const svc = "com.example.library.loan.LoanService", loan = "com.example.library.loan.Loan", date = "java.time.LocalDate", list = "java.util.List";
   const callerBody = (what) => [

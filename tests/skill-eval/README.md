@@ -10,6 +10,12 @@ pi 가 만든 첫 요청 본문을 그대로 쓰고 사용자 메시지만 시�
 - 문장 종류: P = 그 skill 을 읽어야 함 · N = 그 skill 을 읽으면 안 됨(alt 가 있으면 그쪽을 읽어야 함) · G = 아무 skill 도 필요 없음
 - `avoid`: 첫 응답의 bash 명령에 그 습관(oxy-tool-hints 와 같은 판정: `bash-grep` 파일 검색 · `bash-cat` 소스 읽기 · `curl`)이 있으면 실패 (#32~#34)
 - `run-claude.sh` · `capture-claude.mjs` — Anthropic(Claude) 연결용. pi 를 `tests/mock-anthropic.mjs` 에 붙여 첫 `/v1/messages` 본문과 `anthropic-beta` 헤더를 잡고(`*-claude-request.json`), 실제 모델로 판정한다. 결과는 `results-claude.json` (각 기록에 `model`)
+- `--as <이름> [--prompt <문구 폴더> | --baseline] [--flow on|off]` (`run-claude.sh` · `run.sh`) — 시스템 프롬프트의 구성 A ~ E 를 잴 때 (`docs/system-prompt-spec.md` §5 M1). before · after 대신 그 구성 하나를 잡아
+  `results-prompt.json` 에 쌓는다. 덮어쓰기와 해시는 `tests/scenario-eval/prompt-set.mjs` 것이고, 기록마다 `flow` · `prompts`(해시) · `model` 을 남긴다. 명령은 `node tests/scenario-eval/plan.mjs --commands`
+- `mock-check.mjs` — 위 옵션을 실제 pi + mock 서버로 확인 (실제 모델 · 키 없음). `variant.mjs` 나 잡는 코드를 고치면 돌린다
+- 첫 요청은 늘 임시 폴더(`%TEMP%/oxy-skill-eval/<이름>`)에서 잡는다. 저장소 안에서 잡던 때에는 2026-12-09 에 생긴 저장소의 `CLAUDE.md`(약 2,000자)가 요청에 실렸다:
+  **2026-12-09 부터 이 변경(2026-12-22) 전까지 잡은 요청 · 잰 결과에는 그 글이 들어 있다.** 2026-11 의 기록과 지금 것에는 없다. 다른 지침이 섞이면 이제는 멈춘다
+- 같은 variant 의 기록에 다른 구성(프롬프트 · 코드 해시 · flow)이 섞이면 합계를 내지 않고 종료코드 1
 
 ## 진행 상황 (2026-11-12 중단)
 

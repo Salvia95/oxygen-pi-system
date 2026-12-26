@@ -11,6 +11,7 @@
  * 환경변수: OXY_LLM_MAX_CONCURRENT (subagent 동시 실행, 기본 2), OXY_JOBS_MAX_CONCURRENT (bash 작업, 기본 4),
  *           OXY_SUBAGENT_MAX_DEPTH (기본 1: subagent 안에서는 subagent 를 쓰지 않음), OXY_VLLM_METRICS=on (혼잡 시 시작 대기),
  *           OXY_JOBS_WAIT_MS (비대화형에서 작업을 기다리는 최대 시간, 기본 subagent 총 시간 한도 + 5분 = 65분), 끄기 OXY_JOBS=off
+ * 이어서 시키기 (docs/system-prompt-spec.md §3, resume.ts): OXY_SUBAGENT_RESUME=on 이면 subagent 가 세션을 남기고 resume="job-3" 으로 끝난 helper 에 이어서 시킨다 (기본 꺼짐)
  * 수명 관리 (docs/job-lifecycle-spec.md §4 §5, sweep.ts): OXY_JOBS_SWEEP_SEC (점검 간격, 기본 30), OXY_JOBS_IDLE_NOTICE (background 무출력 알림 분, 기본 10),
  *           OXY_SUBAGENT_IDLE_NOTICE (subagent 진행 없음 알림 분, 기본 15), OXY_SUBAGENT_MAX_MINUTES (subagent 총 시간 한도 분, 기본 60),
  *           OXY_JOBS_LOG_MAX_MB (작업 로그 상한, 기본 20). 시험 전용 밀리초 값: OXY_JOBS_SWEEP_MS · OXY_JOBS_IDLE_NOTICE_MS · OXY_SUBAGENT_IDLE_NOTICE_MS · OXY_SUBAGENT_MAX_MS
@@ -30,6 +31,7 @@ import { type Job, JobManager, bashJobScript, bashKiller, fmtDuration, isStopped
 import { reclaimRuns } from "./reclaim.ts";
 import { openLogPane, paneCommand, psmuxPaneRef, toPosix, writePaneScript, wtPaneArgs } from "./sidepane.ts";
 import { createNotifier, createSweeper, fileIo, jobsWaitMs, noteLeftover, reclaimMessage, sweepConfig, sweepJobs } from "./sweep.ts";
+import { RESUME_DESCRIPTION, RESUME_PARAM, type ResumePlan, highestJobNumber, planResume, resumeEnabled, sessionDirFor } from "./resume.ts";
 import { type ControlResult, ControlInbox, StateWriter, pruneRuns, subRunFromEnv } from "./state.ts";
 import { type AgentDef, type LevelTarget, loadAgents, runSubagent } from "./subagent.ts";
 import { harnessRoot, INHERIT_ENV, sharedLlm } from "../oxy-llm.ts";
@@ -165,7 +167,10 @@ export default async function (pi: ExtensionAPI) {
     const dur = fmtDuration((j.endedAt ?? Date.now()) - (j.startedAt ?? j.createdAt));
     const why = j.stopNote ? `\n${j.stopNote}` : "";   // 시스템이 끝낸 이유는 이 완료 알림 한 건에 실린다
     if (j.kind === "agent") {
-      return `[oxy-jobs] ${j.id} (${j.label}) ${j.state} in ${dur}, ${j.usage?.turns ?? 0} turns:${why}\n${clip(j.result ?? "", max, "See the job log for the full answer.")}`;
+      // 이어서 한 Job 은 어느 helper 인지 처음 지시로 알린다 (번호만으로는 모델이 다른 helper 와 헷갈릴 수 있다)
+      const first = j.resumes ? mgr.get(j.session?.id ?? "")?.task : undefined;
+      const cont = j.resumes ? `\nContinues ${j.resumes}${first ? ` (first task: "${first.replace(/\s+/g, " ").slice(0, 80)}")` : ""}.` : "";
+      return `[oxy-jobs] ${j.id} (${j.label}) ${j.state} in ${dur}, ${j.usage?.turns ?? 0} turns:${why}${cont}\n${clip(j.result ?? "", max, "See the job log for the full answer.")}${j.contextNote ? `\n${j.contextNote}` : ""}`;
     }
     const tail = j.tail.filter((l) => l.trim()).slice(-15).join("\n");
     return `[oxy-jobs] ${j.id} ${j.state} (exit ${j.exitCode ?? "-"}) after ${dur}: ${j.label}${why}\nlast output:\n${clip(tail, max, "Use background action=output for more.")}`;
@@ -282,6 +287,7 @@ export default async function (pi: ExtensionAPI) {
       if (!a) throw new Error(`unknown agent "${n}". Available: ${names.join(", ") || "none"}`);
       return a;
     };
+    const resumeOn = resumeEnabled();
     if (agents.length) {
       pi.registerTool({
         name: "subagent",
@@ -290,7 +296,8 @@ export default async function (pi: ExtensionAPI) {
           `Delegate a self-contained task to a helper agent that has its own fresh context, so your context stays small. Agents: ${list}. ` +
           "The agent cannot see this conversation: write a complete task (goal, paths, what to return). " +
           "Use tasks=[...] for independent tasks in parallel. wait=false runs them in the background and notifies you when done." +
-          (levels.length ? ` level sets the model and reasoning effort: ${levels.map((l) => `${l.id} = ${l.use ?? l.id}`).join("; ")}. Pick the lowest level that can do the task.` : ""),
+          (levels.length ? ` level sets the model and reasoning effort: ${levels.map((l) => `${l.id} = ${l.use ?? l.id}`).join("; ")}. Pick the lowest level that can do the task.` : "") +
+          (resumeOn ? RESUME_DESCRIPTION : ""),
         parameters: Type.Object({
           agent: Type.Optional(Type.String({ description: `Agent name: ${names.join(" | ")}` })),
           task: Type.Optional(Type.String({ description: "Complete task description for a single agent" })),
@@ -300,19 +307,34 @@ export default async function (pi: ExtensionAPI) {
             ...(levels.length ? { level: Type.Optional(Type.Union(levels.map((l) => Type.Literal(l.id)))) } : {}),
           }), { description: "Independent tasks to run in parallel (max 8)" })),
           wait: Type.Optional(Type.Boolean({ description: "true (default): wait and return results. false: run in background" })),
+          ...(resumeOn ? { resume: Type.Optional(Type.String({ description: RESUME_PARAM })) } : {}),
         }),
         async execute(_id, params: any, signal, onUpdate, ctx) {
           remember(ctx);
-          const items: Array<{ agent: string; task: string; level?: string }> = params.tasks?.length ? params.tasks
+          // 이어서 시키기: 줄기의 가장 최근 Job 에서 이어서 한다. 판단과 Job 만들기 사이에 기다리는 곳이 없어 같은 줄기에 둘이 동시에 이어서 하지 않는다
+          let plan: Extract<ResumePlan, { ok: true }> | undefined;
+          if (resumeOn && params.resume !== undefined && params.resume !== "") {
+            if (params.agent || params.level || params.tasks?.length) throw new Error("resume continues a finished helper with its own role and model: give only resume and task (no agent, level or tasks)");
+            if (!String(params.task ?? "").trim()) throw new Error("task is required with resume");
+            const p = planResume(mgr, String(params.resume), {
+              cwd: ctx.cwd, role: (n) => loadAgents(agentDir).find((a) => a.name === n),   // 역할 파일은 지금 것을 다시 읽는다: 지워졌으면 이어서 하지 않고, 고쳤으면 고친 글로 조립한다
+              connectionGone: (provider) => Boolean(llm && provider?.startsWith("oxy-") && !connectionOf(provider)),
+            });
+            if ("answer" in p) throw new Error(p.answer);
+            plan = p;
+          }
+          const items: Array<{ agent: string; task: string; level?: string }> = plan ? [{ agent: plan.agent.name, task: String(params.task) }]
+            : params.tasks?.length ? params.tasks
             : params.agent && params.task ? [{ agent: params.agent, task: params.task, level: params.level }] : [];
           if (!items.length) throw new Error("give agent+task, or tasks=[{agent, task}, ...]");
           if (items.length > 8) throw new Error("at most 8 tasks at once");
-          const defs = items.map((t) => find(t.agent));
+          const defs = plan ? [plan.agent] : items.map((t) => find(t.agent));
           // 대상: 도구의 level → agent 정의의 level → agent 정의의 provider/model/thinking → 부모의 지금 모델 · thinking
           // 수준이 기본 모델과 같으면 지금 대화의 모델을 따른다 (resolveLevelFor)
           const current = { provider: ctx.model?.provider, id: ctx.model?.id };
           const level = (id: string) => (llmLib?.resolveLevelFor ? llmLib.resolveLevelFor(llm, id, current) : llmLib?.resolveLevel(llm, id)) as LevelTarget | null;
           const targets = items.map((t, i) => {
+            if (plan) return null;   // 이어서 하는 실행은 앞의 모델 그대로 (plan.target)
             const asked = t.level ?? (params.tasks?.length ? params.level : undefined);
             if (asked) {
               const r = level(asked);
@@ -325,17 +347,27 @@ export default async function (pi: ExtensionAPI) {
           const parent = { provider: ctx.model?.provider, id: ctx.model?.id, thinking: safeThinking() };
           const jobs = items.map((t, i) => mgr.create("agent", `${defs[i].name}: ${t.task.replace(/\s+/g, " ").slice(0, 60)}`, !wait, {
             agent: defs[i].name, task: t.task,
-            target: targets[i] ? { level: targets[i]!.level, connection: targets[i]!.connection, provider: targets[i]!.provider, model: targets[i]!.id, thinking: targets[i]!.thinking }
+            ...(plan ? { resumes: plan.from.id, session: { ...plan.session } } : {}),
+            target: plan ? { ...plan.target } : targets[i] ? { level: targets[i]!.level, connection: targets[i]!.connection, provider: targets[i]!.provider, model: targets[i]!.id, thinking: targets[i]!.thinking }
               : { provider: defs[i].provider ?? parent.provider, model: defs[i].model ?? (defs[i].provider ? undefined : parent.id), thinking: defs[i].thinking ?? parent.thinking },
           }));
+          // 이어서 시킬 수 있게 모든 helper 가 줄기의 처음 Job 번호로 세션을 남긴다 (실행 폴더 아래, 실행 폴더와 함께 지워진다)
+          if (resumeOn && !plan) for (const j of jobs) j.session = { id: j.id, dir: sessionDirFor(mgr.runDir, j.id), cwd: ctx.cwd };
+          const windowOf = (j: Job): number | undefined => {
+            const conn = connectionOf(j.target?.provider);
+            const w = conn?.models?.find((m: any) => m.id === j.target?.model)?.contextWindow ?? (ctx.model?.id === j.target?.model ? ctx.model?.contextWindow : undefined) ?? Number(process.env.OXY_CONTEXT_WINDOW);
+            return Number.isFinite(w) && w > 0 ? w : undefined;
+          };
           const keys = sharedLlm()?.keys ?? {};
           const baseEnv: Record<string, string> = Object.keys(keys).length ? { [INHERIT_ENV]: Buffer.from(JSON.stringify(keys)).toString("base64") } : {};
           const runs = jobs.map((j, i) => {
             const conn = connectionOf(j.target?.provider);
             // 자식은 자기 작업(백그라운드 셸)을 본 대화의 실행 폴더 아래 sub/<작업 id> 에 쓴다 (모니터의 Subagent 구역)
             const childEnv = { ...baseEnv, OXY_JOBS_PARENT: mgr.runDir, OXY_JOBS_PARENT_JOB: j.id };
-            return runSubagent(mgr, j, defs[i], items[i].task, ctx.cwd, {
-              parent, target: targets[i], childEnv, shell: shellPath(agentDir),
+            return runSubagent(mgr, j, defs[i], items[i].task, j.session?.cwd ?? ctx.cwd, {
+              parent, target: targets[i], childEnv, shell: shellPath(agentDir), agentDir,
+              ...(j.session ? { session: { id: j.session.id, dir: j.session.dir }, contextWindow: windowOf(j) } : {}),
+              ...(plan ? { fixedTarget: plan.target } : {}),
               slots: mgr.slotsFor(conn?.id, conn ? (conn.maxConcurrent || llmLib.LLM_KINDS[conn.kind]?.maxConcurrent || defaultAgents) : defaultAgents),
               metricsBaseUrl: conn?.kind === "vllm" ? conn.baseUrl : undefined,
               signal: wait ? signal : undefined,
@@ -417,6 +449,8 @@ export default async function (pi: ExtensionAPI) {
 
   pi.on("session_start", async (_e: any, ctx: any) => {
     remember(ctx);
+    // 다시 연 대화(-c · /resume)에 남은 예전 job-N 을 이 pi 의 새 작업이 다시 쓰면 모델이 엉뚱한 helper 에 이어서 시키므로, 그 번호 다음부터 센다 (예전 번호는 "모르는 번호")
+    if (!subRun && resumeEnabled()) { try { mgr.skipTo(highestJobNumber(ctx.sessionManager?.getEntries?.() ?? [])); } catch { /* 기록을 읽지 못하면 1번부터 */ } }
     if (!subRun) SHARED.current = self;
     // 넘겨받은 작업 가운데 세션이 바뀌는 사이에 끝나 아직 알리지 못한 것을 알린다
     if (adopted) for (const j of mgr.list()) if (j.notify && j.endedAt && !j.reported) reportHere(j);

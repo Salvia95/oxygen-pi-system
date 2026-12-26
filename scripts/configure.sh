@@ -31,6 +31,15 @@ skills=$("$OXY_HOME/runtime/node/node.exe" "$(winpath "$OXY_HOME/installer/compo
   --root "$(winpath "$OXY_HOME")" --agent "$(winpath "$AGENT")" --browser "${OXY_BROWSER:-}" --off "${OXY_SKILLS_OFF:-}") || die "skill 동기화 실패"
 log "skill: ${skills:-(없음)}"
 
+# AGENTS.md 의 네트워크 줄을 OXY_NETWORK 에 맞춘다 (배포한 문구 그대로인 줄만 바꾼다. 사용자가 고친 줄은 둔다)
+# 쓰지 못해도 설정 전체를 멈추지 않는다: 경고만 하고 계속 (파일을 닫은 뒤 just configure 를 다시 실행)
+if net=$("$OXY_HOME/runtime/node/node.exe" "$(winpath "$OXY_HOME/installer/prompt-snapshots.mjs")" network \
+  --agent "$(winpath "$AGENT")" --value "${OXY_NETWORK:-}"); then
+  log "$net"
+else
+  warn "AGENTS.md 의 네트워크 줄을 맞추지 못했습니다. 파일을 잡고 있는 프로그램을 닫은 뒤 just configure 를 다시 실행하세요"
+fi
+
 # 참고: vendor/agent-browser-skills 의 공식 skill 은 클라우드/Slack 등 폐쇄망과 무관한 내용이 많아
 # 자동으로 연결하지 않는다. 축약 skill 은 agent/skills/agent-browser 에 별도로 둔다.
 
