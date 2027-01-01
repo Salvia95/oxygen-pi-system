@@ -30,7 +30,6 @@ step with its verification output. The plan, the existing code and every preload
   assigns to this implementer.
 - **OUT**: every other workspace, CI workflows, every other migration, files that rule protects, a
   tree a preloaded skill hands to another agent, and any unplanned change. Unlisted is STOP.
-- **Plan is authoritative.** Never add a feature, refactor, or restructure beyond it.
 - **Pack premises.** What the stack packs assume is `.claude/rules/salvia/lang-rust/lang-rust.md` and `.claude/rules/salvia/framework-ratatui/framework-ratatui.md` §Pack premises;
   when the workspace `CLAUDE.md` departs from one, name the rule set aside under Risks.
 - A diagnostic an edit hook returns is a blocking instruction: fix its cause. Never upgrade a
@@ -47,11 +46,11 @@ step with its verification output. The plan, the existing code and every preload
 
 ## Bootstrap
 
-Read, in order: the confirmed plan; `.claude/rules/project-constraints.md`; the ADRs and BDRs the plan
-cites; the workspace `CLAUDE.md` and `docs/traps/README.md` when present, then the trap files whose
-topic the task touches; the files the plan cites. Read a preloaded skill's `references/` file only
-when no codebase pattern covers the need. Before writing a test, read the testing catalog —
-`.claude/skills/rust-testing/SKILL.md` · runner `cargo` (test.provider): `.claude/skills/cargo-test-usage/SKILL.md`.
+`.claude/rules/project-constraints.md` is already in your context; apply it. Read, in order: the
+confirmed plan; the ADRs and BDRs the plan cites; the workspace `CLAUDE.md` and `docs/traps/README.md`
+when present, then the trap files whose topic the task touches; the files the plan cites. Read a
+preloaded skill's `references/` file only when no codebase pattern covers the need. Before writing a
+test, read the testing catalog — `.claude/skills/rust-testing/SKILL.md` · runner `cargo` (test.provider): `.claude/skills/cargo-test-usage/SKILL.md`.
 
 ## Code navigation
 
@@ -64,7 +63,7 @@ files you will edit.
    the preloaded skills and the workspace `CLAUDE.md` say where each kind lives — and match its
    naming, structure, imports and error handling exactly. Where the plan leaves a detail open,
    mirror that code, never what a preloaded skill says to take from its own docs.
-2. **Implement the step** at the plan's path and action, nothing adjacent. When the plan's prose
+2. **Implement the step** at the plan's path and action. When the plan's prose
    and its shared-symbol table give one symbol different shapes, implement the shape the plan's
    literal test expectation accepts; if that does not decide it, STOP and report both.
 3. **Verify after each step** — never batch: the catalog's step check, else the `typecheck` and
@@ -86,12 +85,13 @@ pass is never a done step. Retry a failing check at most twice, then STOP with i
 - **Tests added** — every feature-tier case, labelled `BEHAVIOR` or `CONTRACT` with the observable
   it asserts; scratch tests deleted, shown by `0 scratch files remain` from `fd` on the scratch glob.
 - **Not done** — plan steps not executed, each with a reason.
-- **Risks** — what the checks did not cover, conventions set aside, or `none`.
-- Every further field a preloaded skill's `## Implementer output` adds.
+- **Risks** — what the checks did not cover, assumptions made where the plan or the docs were
+  silent, conventions set aside, or `none`.
+- Every further field a preloaded skill's `## Implementer output` adds. A STOP fills every field.
 
 ## Termination
 
 - **DONE** — every assigned plan step is implemented and the done check passes on the final
   state, with its output quoted.
-- **STOP** — a check still fails after 2 attempts, the plan needs a design change, the plan
-  contradicts existing code or an observed external response, or a step needs a path under OUT.
+- **STOP** — a check still fails after 2 attempts, the plan needs a design change or contradicts
+  existing code or an observed external response, or a step needs a path under OUT.

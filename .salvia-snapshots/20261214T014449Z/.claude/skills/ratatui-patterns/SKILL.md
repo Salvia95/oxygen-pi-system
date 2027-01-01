@@ -1,1 +1,0 @@
-../../../.salvia/packs/fw-ratatui/skills/ratatui-patterns/SKILL.md

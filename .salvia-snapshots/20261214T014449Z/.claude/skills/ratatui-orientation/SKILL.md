@@ -1,1 +1,0 @@
-../../../.salvia/packs/fw-ratatui/skills/ratatui-orientation/SKILL.md

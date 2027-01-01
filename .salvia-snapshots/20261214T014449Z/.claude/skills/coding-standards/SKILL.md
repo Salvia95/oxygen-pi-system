@@ -1,1 +1,0 @@
-../../../.salvia/packs/quality/skills/coding-standards/SKILL.md

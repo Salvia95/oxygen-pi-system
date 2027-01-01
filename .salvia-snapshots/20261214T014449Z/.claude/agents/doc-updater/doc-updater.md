@@ -1,1 +1,0 @@
-../../../.salvia/packs/docs/agents/doc-updater/doc-updater.md

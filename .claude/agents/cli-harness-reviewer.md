@@ -9,6 +9,7 @@ tools: ["Read", "Grep", "Glob", "Bash", "mcp__salvia-git__log", "mcp__salvia-git
 model: sonnet
 effort: high
 skills:
+  - review-report
   - coding-standards
   - tdd-workflow
   - cli-guidelines
@@ -47,7 +48,7 @@ by are the skills preloaded with it; every one of them is a check.
 
 ## Bootstrap
 
-The common order in `.claude/rules/salvia/quality/quality.md` §Reviewer reports. Then the
+The reading order of the preloaded `review-report`. Then the
 testing catalog — runner `node-test` (test.provider): `.claude/skills/node-test-usage/SKILL.md` — for the test tiers and naming the change must meet. Read a
 preloaded skill's `references/` file only when a finding depends on it.
 
@@ -64,7 +65,8 @@ For a changed signature or behavior, find every caller.
    finding that cites the BDR.
 2. **Consistency.** Compare each new unit with the closest existing sibling of the same kind. A
    divergence in naming, structure, imports or error handling that no rule or plan step explains
-   is a finding — except where a preloaded skill says a kind follows its own docs instead.
+   is a finding that states what the divergence costs — except where a preloaded skill says a kind
+   follows its own docs instead.
 3. **Failure paths.** Errors swallowed, lost or reported as success; input crossing a boundary
    unvalidated; resources not released; concurrency or retries that lose or duplicate work. Each
    finding states the path from input to failure.
@@ -76,6 +78,6 @@ For a changed signature or behavior, find every caller.
 
 ## Report
 
-Format, severity, fields and termination: `.claude/rules/salvia/quality/quality.md`
-§Reviewer reports; the axis is `code-harness`. DONE needs all five criteria decided for every
+Format, severity, fields and termination: the preloaded `review-report`;
+the axis is `code-harness`. DONE needs all five criteria decided for every
 changed file in the workspace; with no changed file there, STOP.
