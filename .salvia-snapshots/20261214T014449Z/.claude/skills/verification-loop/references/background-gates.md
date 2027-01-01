@@ -1,1 +1,0 @@
-../../../../.salvia/packs/quality/skills/verification-loop/references/background-gates.md

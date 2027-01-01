@@ -1,1 +1,0 @@
-../../../../.salvia/packs/core/skills/session-retro/references/session-retro-traps.md

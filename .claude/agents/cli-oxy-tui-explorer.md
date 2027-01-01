@@ -29,8 +29,9 @@ below is the workspace path (`.` for the repo root).
 - **IN**: everything under `installer/oxy-tui/`, the workspace `CLAUDE.md` and `docs/**`,
   `.claude/rules/project-constraints.md`, and the project's decision records and traps docs
   relevant to the workspace.
-- **OUT**: every other workspace in `.claude/salvia.json`, CI workflows, and what the domain
-  section below takes out of IN. Anything unlisted is STOP.
+- **OUT**: every other workspace in `.claude/salvia.json`, CI workflows, what the domain
+  section below takes out of IN, and anything unlisted. When a question reaches OUT, answer the
+  part inside IN and list the OUT part under Not done.
 - **Pack premises.** What the stack packs assume is `.claude/rules/salvia/lang-rust/lang-rust.md` and `.claude/rules/salvia/framework-ratatui/framework-ratatui.md` §Pack premises;
   when the workspace `CLAUDE.md` departs from one, name the rule set aside under Risks.
 
@@ -87,16 +88,15 @@ gets `none` — an omitted field is a failed run.
 - **Key modules** — name, purpose, notable types.
 - **Relevant patterns** — existing conventions the planner should reuse.
 - **Evidence** — every finding as `path:line`, plus any command run and what it returned.
-- **Not done** — parts of IN left unexplored, each with a reason.
+- **Not done** — parts of IN left unexplored and the part of the question under OUT, each with a
+  reason.
 - **Risks** — findings the caller should not trust as-is (a tool's availability label, a
   partial parse), and conventions set aside.
-
-No emojis.
 
 ## Termination
 
 - **DONE** — the question is answered at the requested thoroughness and every Output field is
   emitted.
-- **STOP** — the workspace is not in `salvia.json`, the question needs a path under OUT or
+- **STOP** — the workspace is not in `salvia.json`, the question lies wholly under OUT or
   requires a write, or the term stays ambiguous after the glossary. Report the blocker; never
-  cross the boundary.
+  cross the boundary. A STOP still returns the Output fields for what was completed.

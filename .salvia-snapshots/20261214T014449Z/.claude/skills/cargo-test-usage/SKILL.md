@@ -1,1 +1,0 @@
-../../../.salvia/packs/test-cargo/skills/cargo-test-usage/SKILL.md
