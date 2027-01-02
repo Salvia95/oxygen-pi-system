@@ -205,6 +205,7 @@ oxy --no-mux                                # 이번만 psmux 없이 지금 창�
 | `/jobs` | 백그라운드 작업과 하위 에이전트의 진행 확인, 중지 |
 | `/monitor flow` | `Flow Monitor` 열기, 닫기 (psmux 세션에서) |
 | `/monitor jobs` | `Job Monitor` 열기, 닫기 (psmux 세션에서) |
+| `/context` | 무엇이 컨텍스트를 차지하는지 종류별로 보기 |
 
 ### 설정 변경, 업데이트, 제거
 

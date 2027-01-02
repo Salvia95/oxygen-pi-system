@@ -32,7 +32,12 @@ HAS_DBHUB=0; [[ -f "$OXY_HOME/vendor/dbhub/node_modules/@bytebase/dbhub/dist/ind
 if (( HAS_DBHUB )); then
   "$OXY_HOME/bin/usql.exe" "sqlite:$(winpath "$TMP/e2e.db")" -c "create table t(a int); insert into t values (1),(2),(3),(4);" >/dev/null 2>&1
   "$OXY_NODE" "$(winpath "$OXY_HOME/tests/e2e-db-setup.mjs")" "$(winpath "$OXY_HOME")" "$(winpath "$TMP/agent")" "$(winpath "$TMP/e2e.db")" 'pw:한글 "q"$x' >/dev/null
+  mv "$TMP/agent/mcp.json" "$TMP/mcp-on.json"
 fi
+# MCP 서버는 그것을 검사하는 시나리오에서만 켠다: pi 하나(subagent 포함)마다 서버 프로세스가 2개씩 떠서, 동시에 도는 구간의 메모리가 두 배를 넘는다
+#   mcp_on <agent 디렉터리> · mcp_off <agent 디렉터리>
+mcp_on() { cp "$TMP/mcp-on.json" "$1/mcp.json"; }
+mcp_off() { rm -f "$1/mcp.json"; }
 
 REQLOG="$TMP/requests.jsonl"
 # subagent 중지 검사의 손자 프로세스 표식: 실행마다 달라야 다른 E2E · 테스트의 sleep 을 세거나 죽이지 않는다
@@ -290,7 +295,9 @@ system_prompt_section() {
   jq '(.levels[] | select(.id=="deep")) |= (del(.connection) | .model="qwen3.8-27b" | .thinking="high")' "$SP/llm.json" > "$TMP/llm-sp.json" && mv "$TMP/llm-sp.json" "$SP/llm.json"
   export PI_CODING_AGENT_DIR="$(winpath "$SP")"
 
+  if (( HAS_DBHUB )); then mcp_on "$SP"; fi
   OXY_FLOW=on sp_run env
+  mcp_off "$SP"
   M=$(sp_main); tl=$(first '[.body.tools[].function.name] | sort | join(",")')
   listed=$(sp_names "$M" tools | tr ',' '\n' | sort | paste -sd,)
   chk "M0 본 대화: SYSTEM.md 로 시작하고 절이 정해진 순서로 붙는다" '[[ "$M" == "You are Oxygen Pi, a coding agent"* && "$(sp_tags "$M")" == "work_model tasks jobs tool_use shell editing working_rules approval precedence communication project_context skills cwd tools cli_programs docs" ]]'
@@ -403,10 +410,12 @@ run read-skill
 chk "skill: 프롬프트의 위치로 SKILL.md 읽기"       '[[ "$out" == *"# Find code and files (rg, fd)"* && "$out" == *"First: built-in tools or CLI?"* ]]'
 
 if (( HAS_DBHUB )); then
+  mcp_on "$TMP/agent"
   run db-mcp
   chk "dbhub MCP: pi 가 도구를 선언하고 SQLite 조회"  '[[ "$out" == *'"'"'"n": 4'"'"'* || "$out" == *'"'"'\"n\": 4'"'"'* ]]'
   chk "dbhub MCP: exposure=direct 로 바로 선언"     '[[ $(first "[.body.tools[].function.name] | map(select(startswith(\"mcp__dbhub__execute_sql\"))) | length") -ge 1 ]]'
   run env-mcp
+  mcp_off "$TMP/agent"
   chk "MCP env \"!command\" 로 DPAPI 비밀값 주입"   '[[ "$out" == *"ENVCHECK: match"* ]]'
 else
   log "dbhub 미포함 → DB MCP 시나리오 생략"

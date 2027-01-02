@@ -2538,8 +2538,18 @@ test("oxygen-pi-tui 시스템 작업 줄: flow_plan · flow_note · flow_show �
   assert.deepEqual(S.systemDetails({ action: "update", id: "p1", status: "done" }, "Updated p1 [done].\n"), ['action="update" id="p1" status="done"', "Updated p1 [done]."]);
   assert.ok(S.SYSTEM_TOOLS.has("flow_plan") && !S.SYSTEM_TOOLS.has("bash"));
   const U = await import("../agent/extensions/oxygen-pi-tui/user.ts");
-  assert.equal(U.markUser("hello"), "⁠> hello", "인용문이 되지 않게 폭 0 글자를 앞에");
-  assert.equal(U.markUser(U.markUser("hi")), "⁠> hi");
+  assert.equal(U.markUser("hello"), "\x1b]8;;\x07> hello", "인용문이 되지 않게 보이는 것이 없는 코드를 앞에");
+  assert.equal(U.markUser(U.markUser("hi")), "\x1b]8;;\x07> hi");
+  assert.equal(U.markUser("# 제목\n> 인용"), "\x1b]8;;\x07> # 제목\n> 인용", "본문이 # 나 > 로 시작해도 앞에 한 번만");
+  const { pathToFileURL } = await import("node:url");
+  const tui: any = await import(pathToFileURL(join(import.meta.dirname, "..", "vendor", "pi", "node_modules", "@earendil-works", "pi-tui", "dist", "index.js")).href);
+  const plain = new Proxy({}, { get: (_, k) => (k === "highlightCode" ? undefined : (x: string) => x) });
+  for (const body of ["hello", "x](http://a)", "a](b) and [c](d)", "# h", "> q"]) {
+    const rows: string[] = new tui.Markdown(U.markUser(body), 1, 0, plain, { color: (x: string) => x, bgColor: (x: string) => x }, { preserveBackslashEscapes: true }).render(40);
+    assert.ok(tui.stripTerminalSequences(rows[0]).startsWith(` > ${body.slice(0, 2)}`), JSON.stringify(rows[0]));
+    assert.equal(tui.visibleWidth(rows[0]), 40, "표시 코드는 폭이 0 이다");
+  }
+  assert.ok(!U.markUser("x").includes("\u2060"), "폭 0 글자는 더 쓰지 않는다 (터미널마다 폭을 다르게 센다)");
 });
 
 test("비정상 종료 뒤 회수: 신원이 같은 프로세스만 끝내고, 판정하지 못하면 끝내지 않고 폴더를 남긴다 (job-lifecycle-spec §3.2)", async () => {
@@ -4383,4 +4393,840 @@ test("subagent: 실행 중 예외가 나도 이미 멈춘 Job 을 failed 로 덮
     await f.run(job, "a", { session });
     assert.equal(job.state, "stopped");
   } finally { f.done(); }
+});
+
+// ---------------------------------------------------------------- 컨텍스트 항목 계산 (docs/context-view-spec.md §3 · §4)
+const ctxMod = () => import("../agent/extensions/oxygen-pi-tui/context-breakdown.ts");
+const SKILLS_SECTION = (names: string[]) => `<skills>\nThe following skills provide specialized instructions.\n\n<available_skills>\n${names.map((n) => `  <skill>\n    <name>${n}</name>\n    <description>Does ${n} things</description>\n    <location>/x/${n}/SKILL.md</location>\n  </skill>`).join("\n")}\n</available_skills>\n</skills>`;
+const FILES_SECTION = (files: Array<[string, string]>) => `<project_context>\nProject-specific instructions and guidelines:\n\n${files.map(([p, c]) => `<project_instructions path="${p}">\n${c}\n</project_instructions>`).join("\n\n")}\n</project_context>`;
+const tool = (name: string) => ({ name, description: `${name} tool`, parameters: { type: "object", properties: { path: { type: "string" } } } });
+const requestMessages = (): any[] => [
+  {
+    role: "system", content: "", timestamp: 1,
+    sections: { preamble: "You are a coding agent.", cwd: "<cwd>\n/work\n</cwd>", skills: SKILLS_SECTION(["find-code", "git-flow", "sql-tips"]), project_context: FILES_SECTION([["C:\\a\\AGENTS.md", "rule one"], ["C:\\proj\\CLAUDE.md", "rule two"]]) },
+    toolsAdded: [tool("read"), tool("bash")],
+  },
+  { role: "user", content: "SECRET-USER-TEXT please read it", timestamp: 2 },
+  { role: "assistant", content: [{ type: "thinking", thinking: "SECRET-THINKING" }, { type: "text", text: "SECRET-ANSWER" }, { type: "toolCall", id: "c1", name: "read", arguments: { path: "src/payment/refund.ts" } }], timestamp: 3 },
+  { role: "toolResult", toolCallId: "c1", toolName: "read", content: [{ type: "text", text: "SECRET-FILE-BODY ".repeat(200) }], isError: false, timestamp: 4 },
+  { role: "custom", customType: "oxy-flow", content: "SECRET-FLOW-STATE", display: false, timestamp: 5 },
+  { role: "custom", customType: "oxy-jobs", content: "job done", display: true, timestamp: 6 },
+  { role: "user", content: "다음은 한글 메시지입니다", timestamp: 7 },
+];
+
+test("컨텍스트 계산: 글자 수 → 토큰 추정은 한글과 그 밖의 글자에 다른 비율을 쓴다", async () => {
+  const M = await ctxMod();
+  assert.equal(M.estimateTokens(""), 0);
+  assert.equal(M.estimateTokens("a".repeat(400)), 400 * M.OTHER_TOKENS_PER_CHAR);
+  assert.equal(M.estimateTokens("가".repeat(100)), 100 * M.HANGUL_TOKENS_PER_CHAR);
+  assert.equal(M.estimateTokens("가a"), M.HANGUL_TOKENS_PER_CHAR + M.OTHER_TOKENS_PER_CHAR, "섞인 글은 글자별로 센다");
+  assert.ok(M.HANGUL_TOKENS_PER_CHAR > 2 * M.OTHER_TOKENS_PER_CHAR, "한글은 같은 글자 수에서 영어보다 토큰이 많다");
+  assert.ok(M.estimateTokens("한".repeat(40)) > M.estimateTokens("h".repeat(40)) * 2);
+});
+
+test("컨텍스트 계산: 비율로 맞춘 값은 반올림해도 합계가 정확히 총합이다", async () => {
+  const M = await ctxMod();
+  const cases: Array<[number[], number]> = [[[1, 1, 1], 100], [[3.9, 6, 2.1, 1.7, 24.1], 52_400], [[0.4, 0.4, 0.4], 7], [[5, 0, 0, 5], 1], [[10, 20, 30], 0], [[0, 0], 50], [[1e6, 1, 1], 2]];
+  for (const [w, total] of cases) {
+    const out = M.scaleToTotal(w, total);
+    assert.equal(out.length, w.length);
+    assert.ok(out.every((n: number) => Number.isInteger(n) && n >= 0), JSON.stringify(out));
+    const wantSum = w.some((x) => x > 0) ? total : 0;
+    assert.equal(out.reduce((a: number, b: number) => a + b, 0), wantSum, `${JSON.stringify(w)} → ${JSON.stringify(out)}`);
+  }
+  const two = M.scaleToTotal([1e6, 1, 1], 1000);
+  assert.ok(two[1] >= 1 && two[2] >= 1, "0 이 아닌 항목은 1토큰 이상 (막대에서 한 칸 이상)");
+  assert.deepEqual(M.scaleToTotal([0, 5, 0], 9), [0, 9, 0], "0 인 항목은 0 으로 남는다");
+});
+
+test("컨텍스트 계산: 요청을 종류별로 나누고 항목 목록에 이름과 크기만 남긴다 (메시지 내용 없음)", async () => {
+  const M = await ctxMod();
+  const m = M.measureRequest(requestMessages());
+  const c = m.categories;
+  assert.equal(c.tools.count, 2);
+  assert.deepEqual(c.tools.entries.map((e: any) => e.label).sort(), ["bash", "read"]);
+  assert.equal(c.skills.count, 3);
+  assert.deepEqual(c.skills.entries.map((e: any) => e.label).filter((l: string) => !l.startsWith("(")).sort(), ["find-code", "git-flow", "sql-tips"]);
+  assert.equal(c.files.count, 2);
+  assert.deepEqual(c.files.entries.filter((e: any) => !e.label.startsWith("(")).map((e: any) => e.label).sort(), ["AGENTS.md", "CLAUDE.md"]);
+  assert.ok(c.system.tokens > 0 && c.system.entries.some((e: any) => e.label === "preamble"), "skills · project_context 를 뺀 절은 시스템 프롬프트");
+  assert.ok(!c.system.entries.some((e: any) => e.label === "skills" || e.label === "project_context"));
+  assert.equal(c.messages.count, 3, "user 2 + assistant 1");
+  assert.deepEqual(c.messages.entries.map((e: any) => e.label), ["user #1", "assistant #2", "user #3"]);
+  assert.equal(c.results.count, 1);
+  assert.equal(c.results.entries[0].label, "read");
+  assert.equal(c.results.entries[0].target, "src/payment/refund.ts", "도구 결과는 도구 이름과 대상까지");
+  assert.equal(c.work.count, 2);
+  assert.deepEqual(c.work.names, ["Flow", "Jobs"]);
+  assert.equal(c.summary.tokens, 0);
+  assert.ok(c.results.tokens > c.messages.tokens / 3, "큰 도구 결과는 크게 센다");
+  assert.ok(!JSON.stringify(m).includes("SECRET"), "메시지 · 결과 내용은 계산 결과에 남지 않는다");
+  for (const id of M.CATEGORY_IDS) assert.equal(c[id].tokens, c[id].entries.reduce((s: number, e: any) => s + e.tokens, 0), `${id}: 항목 합 = 종류 합`);
+});
+
+test("컨텍스트 계산: 뒤 system 메시지가 절을 바꾸거나 빼고 도구를 더하거나 뺀다, 숨긴 도구는 세지 않는다", async () => {
+  const M = await ctxMod();
+  const base = requestMessages();
+  const patched = [...base, { role: "system", content: "", timestamp: 9, sections: { skills: null, extra: "<extra>more</extra>" }, toolsRemoved: [{ name: "bash" }], toolsAdded: [tool("grep")] }];
+  const m = M.measureRequest(patched);
+  assert.equal(m.categories.skills.count, 0, "null 은 절을 뺀다");
+  assert.ok(m.categories.system.entries.some((e: any) => e.label === "extra"));
+  assert.deepEqual(m.categories.tools.entries.map((e: any) => e.label).sort(), ["grep", "read"]);
+  const hidden = M.measureRequest(base, { hiddenTools: ["bash"] });
+  assert.deepEqual(hidden.categories.tools.entries.map((e: any) => e.label), ["read"]);
+});
+
+test("컨텍스트 계산: 압축 요약 · 작업 기록 · 사용자 bash 는 제 종류로, oxy 가 아닌 custom 은 메시지로", async () => {
+  const M = await ctxMod();
+  const msgs = [
+    { role: "compactionSummary", summary: "요약 ".repeat(50), tokensBefore: 9000, timestamp: 1 },
+    { role: "custom", customType: "oxy-flow-rollback", content: "r", display: false, timestamp: 2 },
+    { role: "custom", customType: "oxy-loop-guard", content: "stop", display: false, timestamp: 3 },
+    { role: "custom", customType: "other-ext", content: "hi", display: true, timestamp: 4 },
+    { role: "bashExecution", command: "git status", output: "clean", exitCode: 0, cancelled: false, truncated: false, timestamp: 5 },
+    { role: "bashExecution", command: "secret", output: "x", excludeFromContext: true, timestamp: 6 },
+  ];
+  const c = M.measureRequest(msgs).categories;
+  assert.ok(c.summary.tokens > 0 && c.summary.count === 1);
+  assert.deepEqual(c.work.names, ["Flow", "Loop guard"]);
+  assert.equal(c.messages.count, 1);
+  assert.equal(c.results.count, 1);
+  assert.equal(c.results.entries[0].target, "!git status");
+});
+
+test("컨텍스트 계산: 이상한 입력이 와도 던지지 않고 빈 계산을 낸다", async () => {
+  const M = await ctxMod();
+  for (const bad of [null, undefined, 5, "x", [null, 3, "y", {}, { role: "user" }, { role: "assistant", content: 7 }, { role: "toolResult", content: null }, { role: "system", sections: 5, toolsAdded: "x" }]]) {
+    const m = M.measureRequest(bad as any);
+    for (const id of M.CATEGORY_IDS) assert.ok(Number.isFinite(m.categories[id].tokens), id);
+  }
+  const circular: any = { role: "user", content: "a" }; circular.self = circular;
+  assert.doesNotThrow(() => M.measureRequest([circular]));
+});
+
+test("컨텍스트 계산: 단수 · 복수 (1 tool, 9 tools)", async () => {
+  const M = await ctxMod();
+  assert.equal(M.countText("tools", 1), "1 tool");
+  assert.equal(M.countText("tools", 9), "9 tools");
+  assert.equal(M.countText("skills", 1), "1 skill");
+  assert.equal(M.countText("files", 2), "2 files");
+  assert.equal(M.countText("files", 1), "1 file");
+  assert.equal(M.countText("messages", 1), "1 message");
+  assert.equal(M.countText("messages", 34), "34 messages");
+  assert.equal(M.countText("results", 1), "1 result");
+  assert.equal(M.countText("results", 27), "27 results");
+  assert.equal(M.countText("tools", 0), "0 tools");
+  assert.equal(M.countText("system", 5), "", "개수를 쓰지 않는 종류");
+});
+
+const windowInput = { window: 131_072, rollover: { enabled: true, pct: 50 }, workRecord: true, compaction: { enabled: true, reserveTokens: 49_152 } };
+
+test("컨텍스트 계산: 총합을 모르는 때(압축 직후) · 첫 요청 전은 0 이 아니라 상태로 돌려준다", async () => {
+  const M = await ctxMod();
+  const measure = M.measureRequest(requestMessages());
+  const none = M.buildBreakdown(null, { tokens: 5000, contextWindow: 131_072 }, windowInput);
+  assert.equal(none.state, "no-request");
+  assert.equal(none.percent, null, "첫 요청 전에는 막대 · 퍼센트가 없다");
+  const unknown = M.buildBreakdown(measure, { tokens: null, contextWindow: 131_072 }, windowInput);
+  assert.equal(unknown.state, "unknown-total");
+  assert.equal(unknown.total, null);
+  assert.equal(unknown.percent, null);
+  assert.ok(unknown.estimateTotal > 0);
+  assert.ok(unknown.categories.every((k: any) => k.estimate && k.share === null), "추정값만, 퍼센트 없음");
+  const noModel = M.buildBreakdown(measure, undefined, windowInput);
+  assert.equal(noModel.state, "unknown-total");
+});
+
+test("컨텍스트 계산: 알 때는 종류 합 = 총합 (서버가 센 값), 종류 안의 항목 합 = 종류 합", async () => {
+  const M = await ctxMod();
+  const measure = M.measureRequest(requestMessages());
+  for (const total of [1, 10, 777, 5_943, 52_437, 131_072]) {
+    const b = M.buildBreakdown(measure, { tokens: total, contextWindow: 131_072 }, windowInput);
+    assert.equal(b.state, "known");
+    assert.equal(b.total, total);
+    assert.equal(b.categories.reduce((s: number, k: any) => s + k.tokens, 0), total, `total ${total}`);
+    for (const k of b.categories) assert.equal(k.entries.reduce((s: number, e: any) => s + e.tokens, 0), k.tokens, `${k.id} @${total}`);
+    assert.equal(b.groups.start + b.groups.conversation, total);
+    assert.ok(Math.abs(b.percent - (total / 131_072) * 100) < 1e-9);
+  }
+  const b = M.buildBreakdown(measure, { tokens: 52_437, contextWindow: 131_072 }, windowInput);
+  assert.deepEqual(b.categories.map((k: any) => k.id), ["system", "tools", "skills", "files", "messages", "results", "work"], "압축 요약은 그 종류가 있을 때만");
+  const tools = b.categories.find((k: any) => k.id === "tools");
+  assert.equal(tools.countText, "2 tools");
+  assert.ok(tools.entries[0].tokens >= tools.entries[1].tokens, "항목은 큰 것부터");
+  assert.ok(tools.share > 0 && tools.share < 100);
+  assert.deepEqual(b.categories.find((k: any) => k.id === "work").names, ["Flow", "Jobs"]);
+});
+
+test("컨텍스트 계산: 한글 메시지는 같은 글자 수의 영어보다 큰 몫을 받는다", async () => {
+  const M = await ctxMod();
+  const mk = (text: string) => M.measureRequest([{ role: "system", content: "s".repeat(400), timestamp: 0 }, { role: "user", content: text, timestamp: 1 }]);
+  const ko = M.buildBreakdown(mk("가".repeat(400)), { tokens: 2000, contextWindow: 100_000 }, windowInput);
+  const en = M.buildBreakdown(mk("a".repeat(400)), { tokens: 2000, contextWindow: 100_000 }, windowInput);
+  const of = (b: any, id: string) => b.categories.find((k: any) => k.id === id).tokens;
+  assert.ok(of(ko, "messages") > of(en, "messages"), "총합이 같아도 한글 대화가 더 큰 몫");
+  assert.ok(of(ko, "messages") / of(ko, "system") > 2 * (of(en, "messages") / of(en, "system")), "같은 글자 수의 영어 시스템 글 대비 2배 넘게 크다");
+});
+
+test("컨텍스트 계산: 응답이 끝나면 그 메시지가 종류에 더해진다", async () => {
+  const M = await ctxMod();
+  const m0 = M.measureRequest(requestMessages());
+  const m1 = M.appendMessage(m0, { role: "assistant", content: [{ type: "text", text: "a".repeat(800) }] });
+  assert.equal(m1.categories.messages.count, m0.categories.messages.count + 1);
+  assert.equal(m1.categories.messages.entries.at(-1)!.label, "assistant #4");
+  assert.equal(m0.categories.messages.count, 3, "원본은 바뀌지 않는다");
+  const m2 = M.appendMessage(m1, { role: "toolResult", toolCallId: "c9", toolName: "bash", content: [{ type: "text", text: "ok" }] });
+  assert.equal(m2.categories.results.entries.at(-1)!.label, "bash");
+});
+
+test("컨텍스트 계산: 새 세션 · 자동 압축 지점은 실제 설정으로 계산하고, 꺼졌거나 0 이하면 뺀다", async () => {
+  const M = await ctxMod();
+  const t = M.thresholds(windowInput);
+  assert.deepEqual(t.newSession, { tokens: 65_536, percent: 50 });
+  assert.deepEqual(t.autoCompact, { tokens: 81_920, percent: 62.5 });
+  assert.deepEqual(t.list.map((x: any) => x.kind), ["newSession", "autoCompact"], "먼저 일어나는 순서");
+  assert.equal(M.thresholds({ ...windowInput, rollover: { enabled: false, pct: 50 } }).newSession, undefined);
+  assert.equal(M.thresholds({ ...windowInput, workRecord: false }).newSession, undefined, "작업 기록이 없으면 새 세션으로 넘어가지 않는다");
+  assert.equal(M.thresholds({ ...windowInput, rollover: { enabled: true, pct: 0 } }).newSession, undefined);
+  assert.equal(M.thresholds({ ...windowInput, rollover: { enabled: true, pct: 150 } }).newSession, undefined, "창을 넘는 값은 일어나지 않는다");
+  assert.equal(M.thresholds({ ...windowInput, compaction: { enabled: false, reserveTokens: 49_152 } }).autoCompact, undefined);
+  assert.equal(M.thresholds({ ...windowInput, compaction: { enabled: true, reserveTokens: 131_072 } }).autoCompact, undefined, "창 − reserve 가 0 이하");
+  assert.equal(M.thresholds({ ...windowInput, compaction: { enabled: true, reserveTokens: 200_000 } }).autoCompact, undefined);
+  assert.deepEqual(M.thresholds({ ...windowInput, compaction: { enabled: true, reserveTokens: 0 } }).autoCompact, { tokens: 131_072, percent: 100 });
+  assert.deepEqual(M.thresholds({ ...windowInput, window: 0 }).list, [], "창을 모르면 표시 없음");
+  const small = M.thresholds({ ...windowInput, window: 65_536, rollover: { enabled: true, pct: 50 } });
+  assert.deepEqual(small.list.map((x: any) => x.kind), ["autoCompact", "newSession"], "창이 작으면 압축이 먼저 일어난다");
+});
+
+test("컨텍스트 계산: 자동 압축 설정은 pi 설정(전역 + 프로젝트 합친 것)에서 모델별 값 · 기본값 순으로 읽는다", async () => {
+  const M = await ctxMod();
+  assert.deepEqual(M.compactionSettings({}, undefined), { enabled: true, reserveTokens: 16_384 }, "pi 기본값");
+  assert.deepEqual(M.compactionSettings({ compaction: { enabled: false, reserveTokens: 49_152 } }, undefined), { enabled: false, reserveTokens: 49_152 });
+  const s = { compaction: { reserveTokens: 49_152, modelOverrides: { "oxy-vllm/m1": { reserveTokens: 20_000 } } } };
+  assert.equal(M.compactionSettings(s, { provider: "oxy-vllm", id: "m1" }).reserveTokens, 20_000, "모델별 값이 먼저");
+  assert.equal(M.compactionSettings(s, { provider: "oxy-vllm", id: "other" }).reserveTokens, 49_152);
+  assert.equal(M.compactionSettings({ compaction: { reserveTokens: "x" } } as any, undefined).reserveTokens, 16_384, "잘못된 값은 기본값");
+  assert.equal(M.compactionSettings(null as any, undefined).enabled, true);
+});
+
+test("컨텍스트 계산: 새 세션 설정은 oxy-flow 와 같은 환경변수를 읽는다", async () => {
+  const M = await ctxMod();
+  const keys = ["OXY_FLOW", "OXY_FLOW_ROLLOVER", "OXY_FLOW_ROLLOVER_PCT", "OXY_SUBAGENT_DEPTH"];
+  const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+  try {
+    for (const k of keys) delete process.env[k];
+    assert.deepEqual(M.rolloverSetting(), { enabled: true, pct: 50 });
+    process.env.OXY_FLOW_ROLLOVER_PCT = "70";
+    assert.deepEqual(M.rolloverSetting(), { enabled: true, pct: 70 });
+    process.env.OXY_FLOW_ROLLOVER = "off";
+    assert.equal(M.rolloverSetting().enabled, false);
+    delete process.env.OXY_FLOW_ROLLOVER; process.env.OXY_FLOW = "off";
+    assert.equal(M.rolloverSetting().enabled, false, "oxy-flow 자체가 꺼지면 넘어가지 않는다");
+    delete process.env.OXY_FLOW; process.env.OXY_SUBAGENT_DEPTH = "1";
+    assert.equal(M.rolloverSetting().enabled, false, "subagent 안에서는 oxy-flow 가 동작하지 않는다");
+  } finally { for (const k of keys) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; } }
+});
+
+test("컨텍스트 계산: 첫 요청 전에는 처음부터 실리는 것만 추정한다 (시스템 옵션 · 도구 정의)", async () => {
+  const M = await ctxMod();
+  const opts = {
+    customPrompt: "You are Oxygen.", appendSystemPrompt: "", sections: { tools: "<tools>\n- read\n</tools>" },
+    contextFiles: [{ path: "C:\\a\\AGENTS.md", content: "x".repeat(400) }],
+    skills: [{ name: "find-code", description: "Find code quickly" }, { name: "git-flow", description: "Git" }],
+    selectedTools: ["read", "bash"], hiddenTools: ["bash"],
+  };
+  const m = M.measureStart(opts, [tool("read"), tool("bash"), tool("grep")]);
+  assert.equal(m.source, "start");
+  assert.equal(m.categories.files.count, 1);
+  assert.equal(m.categories.skills.count, 2);
+  assert.deepEqual(m.categories.tools.entries.map((e: any) => e.label), ["read"], "켜진 도구만, 숨긴 것은 뺌");
+  assert.equal(m.categories.messages.count, 0);
+  const b = M.buildBreakdown(m, { tokens: null, contextWindow: 131_072 }, windowInput);
+  assert.equal(b.state, "no-request");
+  assert.ok(b.estimateTotal > 0 && b.categories.find((k: any) => k.id === "files").estimate);
+  assert.equal(M.measureStart(undefined as any, undefined as any).source, "start", "옵션을 못 읽어도 던지지 않는다");
+});
+
+test("컨텍스트 추적: 요청마다 최신 계산만 메모리에 두고, 던지지 않으며, 새 세션에서 비운다", async () => {
+  const T = await import("../agent/extensions/oxygen-pi-tui/context-tracker.ts");
+  const t = new T.ContextTracker();
+  assert.equal(t.latest(), null);
+  t.onRequest(requestMessages(), { hiddenTools: [] });
+  const first = t.latest()!;
+  assert.equal(first.categories.messages.count, 3);
+  t.onMessageEnd({ role: "assistant", content: [{ type: "text", text: "hi" }] });
+  assert.equal(t.latest()!.categories.messages.count, 4);
+  t.onRequest(requestMessages().slice(0, 2), {});
+  assert.equal(t.latest()!.categories.messages.count, 1, "새 요청이 앞의 것을 대신한다");
+  assert.doesNotThrow(() => t.onRequest({ get length(): number { throw new Error("boom"); } } as any, {}));
+  assert.equal(t.latest()!.categories.messages.count, 1, "실패하면 앞의 계산을 그대로 둔다");
+  assert.doesNotThrow(() => t.onMessageEnd(undefined as any));
+  t.afterCompaction([{ role: "compactionSummary", summary: "sum", tokensBefore: 1, timestamp: 1 }, { role: "user", content: "kept", timestamp: 2 }]);
+  const c = t.latest()!.categories;
+  assert.ok(c.tools.count === 0 || c.tools.count === 2, "처음부터 실리는 것은 앞의 계산에서 이어 받는다");
+  assert.equal(c.summary.count, 1);
+  assert.equal(c.messages.count, 1);
+  t.reset();
+  assert.equal(t.latest(), null);
+});
+
+test("컨텍스트 추적: 압축 뒤에도 처음부터 실리는 것은 이어 받는다", async () => {
+  const T = await import("../agent/extensions/oxygen-pi-tui/context-tracker.ts");
+  const t = new T.ContextTracker();
+  t.onRequest(requestMessages(), {});
+  t.afterCompaction([{ role: "compactionSummary", summary: "s", tokensBefore: 1, timestamp: 1 }]);
+  const c = t.latest()!.categories;
+  assert.equal(c.tools.count, 2);
+  assert.equal(c.skills.count, 3);
+  assert.equal(c.files.count, 2);
+  assert.equal(c.messages.count, 0);
+  assert.equal(c.results.count, 0);
+});
+
+test("컨텍스트 추적: 뷰가 열릴 때 계산 + 서버 총합 + 실제 설정의 지점을 모아 준다 (요청 전에는 옵션에서 센다)", async () => {
+  const T = await import("../agent/extensions/oxygen-pi-tui/context-tracker.ts");
+  const keys = ["OXY_FLOW", "OXY_FLOW_ROLLOVER", "OXY_FLOW_ROLLOVER_PCT", "OXY_SUBAGENT_DEPTH"];
+  const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+  for (const k of keys) delete process.env[k];
+  try {
+  const t = new T.ContextTracker();
+  const settings = { compaction: { enabled: true, reserveTokens: 49_152 } };
+  const usage = { tokens: 52_437, contextWindow: 131_072 };
+  const before = T.currentBreakdown({ tracker: t, usage: { tokens: null, contextWindow: 131_072 }, model: undefined, settings, workRecord: true, start: () => ({ options: { customPrompt: "p", contextFiles: [{ path: "/a/AGENTS.md", content: "x" }] }, tools: [tool("read")] }) });
+  assert.equal(before.state, "no-request");
+  assert.equal(before.categories.find((k: any) => k.id === "files")!.count, 1);
+  t.onRequest(requestMessages(), {});
+  const b = T.currentBreakdown({ tracker: t, usage, model: { provider: "oxy-vllm", id: "m1" }, settings, workRecord: true });
+  assert.equal(b.state, "known");
+  assert.equal(b.categories.reduce((s: number, k: any) => s + k.tokens, 0), 52_437);
+  assert.deepEqual(b.thresholds.list.map((x: any) => x.kind), ["newSession", "autoCompact"]);
+  const off = T.currentBreakdown({ tracker: t, usage, model: undefined, settings: { compaction: { enabled: false } }, workRecord: false });
+  assert.deepEqual(off.thresholds.list, [], "자동 압축이 꺼지고 작업 기록이 없으면 지점이 없다");
+  const thrown = T.currentBreakdown({ tracker: new T.ContextTracker(), usage, model: undefined, settings, workRecord: true, start: () => { throw new Error("x"); } });
+  assert.equal(thrown.state, "no-request", "옵션을 못 읽어도 던지지 않는다");
+  } finally { for (const k of keys) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; } }
+});
+
+// ---------------------------------------------------------------- 컨텍스트 뷰: 선택 · 색 · 그리기 (docs/context-view-spec.md §2 · §3)
+const viewMod = () => import("../agent/extensions/oxygen-pi-tui/context-view.ts");
+const edMod = () => import("../agent/extensions/oxygen-pi-tui/editor.ts");
+const vw = (s: string) => [...s.replace(/\x1b\[[0-9;]*m/g, "")].reduce((n, ch) => n + (/[가-힣]/.test(ch) ? 2 : 1), 0);
+const vm = { width: vw, trunc: (s: string, w: number, e = "…") => { let out = ""; for (const ch of s) { if (vw(out + ch) > w - vw(e)) break; out += ch; } return out + e; } };
+const glyphMod = () => import("../agent/extensions/oxygen-pi-tui/glyphs.ts");
+const vgU = (await glyphMod()).glyphs("unicode");
+const vgA = (await glyphMod()).glyphs("ascii");
+const vg = vgU;
+const tagStyle = (noColor = false) => ({
+  noColor, frame: (s: string) => s, text: (s: string) => s, bold: (s: string) => s, muted: (s: string) => s, warning: (s: string) => `\x1b[33m${s}\x1b[39m`,
+  brand: (s: string) => s, rowSel: (s: string) => s, cat: (_id: string, s: string) => s, free: (s: string) => s,
+});
+const viewBreakdown = async (usage: { tokens: number | null; contextWindow: number } | null = { tokens: 52_437, contextWindow: 131_072 }, input: any = windowInput, msgs: any[] = requestMessages()) => {
+  const M = await ctxMod();
+  return M.buildBreakdown(M.measureRequest(msgs, {}), usage ?? undefined, input);
+};
+const plainLines = (l: string[]) => l.map((x) => x.replace(/\x1b\[[0-9;]*m/g, ""));
+
+test("컨텍스트 뷰 선택 [BEHAVIOR]: 순서는 Flow → Jobs → ctx, ctx 는 줄에 그리지 않고 차례만 센다 (빈 항목이어도 ctx 만 있으면 고를 수 있다)", async () => {
+  const { barItems, barLine } = await import("../agent/extensions/oxy-monitor/bar.ts");
+  const none = new Set<string>();
+  const flow = { hasContent: true, done: 3, total: 7, node: "n4" };
+  const items = barItems({ active: 1, recent: 0 }, flow, none, { available: true, open: false });
+  assert.deepEqual(items.map((i) => i.kind), ["flow", "jobs", "ctx"]);
+  assert.deepEqual(barItems(null, null, none, { available: true, open: true }).map((i) => [i.kind, i.open]), [["ctx", true]], "Flow · Jobs 가 없으면 ctx 만");
+  assert.deepEqual(barItems(null, null, none, { available: false, open: false }), [], "oxygen-pi-tui 가 꺼져 있으면 ctx 항목이 없다");
+  assert.deepEqual(barItems(null, null, none), [], "인자를 안 주면 ctx 없음 (기존 호출)");
+  const st = { width: vw, glyph: () => "·", item: (s: string) => s, focus: (s: string) => `[${s}]`, hint: (s: string) => `{${s}}` };
+  const onCtx = barLine(items, 2, 80, st);
+  assert.match(onCtx.line, /\{←→ 이동  Enter 열기·닫기  ↑ 입력창\}$/, "ctx 를 골랐어도 키 안내는 이 줄에");
+  assert.ok(!onCtx.line.includes("[") , "ctx 는 이 줄에서 강조하지 않는다");
+  assert.deepEqual(onCtx.ranges.map((r) => r.kind), ["flow", "jobs"], "클릭 범위는 그려진 것만");
+  const only = barLine(barItems(null, null, none, { available: true, open: false }), 0, 80, st);
+  assert.equal(only.line.trim(), "{←→ 이동  Enter 열기·닫기  ↑ 입력창}", "그릴 항목이 없어도 키 안내는 보인다");
+  assert.deepEqual(only.ranges, []);
+});
+
+test("컨텍스트 뷰 색 [BEHAVIOR]: 50% 경고는 그대로, 빨강은 자동 압축 지점 − 5%p (꺼지면 85%)", async () => {
+  const E = await edMod();
+  const at = 62.5;   // 131,072 창 · 예약 49,152
+  assert.deepEqual([49.9, 50, 56.9, 57.5, 62.5, 100].map((p) => E.usageLevelAt(p, at)), ["normal", "warning", "warning", "error", "error", "error"]);
+  assert.deepEqual([84.9, 85].map((p) => E.usageLevelAt(p, null)), ["warning", "error"], "자동 압축이 꺼져 있으면 85%");
+  assert.equal(E.usageLevelAt(80, 0), "warning", "계산값이 0 이하면 지점이 없는 것");
+  assert.equal(E.usageLevelAt(null, at), "normal");
+});
+
+test("컨텍스트 뷰 `ctx …` 범위 [BEHAVIOR]: 꼬리(rpm · 금액)는 제외하고, 폭 종류마다 · `ctx ?` 도 잡는다", async () => {
+  const E = await edMod();
+  const usage = { percent: 40, tokens: 52_000, contextWindow: 131_072, rate: "3 rpm · 12.4K tpm" };
+  for (const [width, wc] of [[100, "wide"], [80, "normal"], [56, "narrow"]] as const) {
+    const p = E.usageParts(usage, wc, "·");
+    const whole = E.usageLabel(usage, wc, "·");
+    const span = E.rightLabelSpan(vm, width, "", whole)!;
+    assert.equal(span.end, width - 3, `${width}칸: 오른쪽 끝은 ─ 와 모서리 앞`);
+    assert.equal(span.end - span.start, vw(whole));
+    assert.ok(whole.startsWith(p.ctx));
+    assert.equal(p.ctx, wc === "narrow" ? "ctx 40%" : "ctx 40% · 52K/131K");
+    assert.equal(p.tail, wc === "narrow" ? "" : "3 rpm · 12.4K tpm");
+  }
+  assert.deepEqual(E.usageParts({ percent: null }, "narrow", "·"), { ctx: "ctx ?", tail: "" });
+  const q = E.rightLabelSpan(vm, 56, "", "ctx ?")!;
+  assert.equal(q.end - q.start, 5);
+  assert.equal(E.rightLabelSpan(vm, 56, "", ""), null);
+  // 줄의 실제 모양과 같은 위치: borderLine 이 그린 줄에서 라벨이 그 열에 있다
+  const line = E.borderLine(vm, vg, 56, [vg.bl, vg.br], "", "ctx 40%", (s: string) => s);
+  const sp = E.rightLabelSpan(vm, 56, "", "ctx 40%")!;
+  assert.equal([...line].slice(sp.start, sp.end).join(""), "ctx 40%");
+  assert.equal(vw(line), 56);
+});
+
+test("컨텍스트 뷰 그리기 [CONTRACT]: 모든 줄이 정확히 폭, 줄 수는 높이 이하, 글은 명세 그대로 (60칸 · 54칸)", async () => {
+  const V = await viewMod();
+  const b = await viewBreakdown();
+  for (const width of [60, 54]) {
+    const lines = V.renderContextView({ m: vm, g: vg, width, height: 30, breakdown: b, modelId: "qwen3-30b", state: V.initialViewState("tools"), st: tagStyle() });
+    assert.ok(lines.every((l) => vw(l) === width), `${width}: 폭 ${lines.map(vw).join(",")}`);
+    const t = plainLines(lines).join("\n");
+    assert.match(t, /^╭─ ◆ Context ─+ qwen3-30b · 131K ─╮/);
+    for (const s of ["Loaded at start", "System prompt", "Tool definitions", "Skill list", "Project instructions", "Added by the conversation", "Messages", "Tool results", "Work record", "Total from the server. Items are estimated.", "▲▼ Move  Enter Details  Esc Close", "52.4K used · 40%"]) assert.ok(t.includes(s), s);
+    assert.ok(!t.includes("Compaction summary"), "압축 전에는 없다");
+    assert.match(t, /▸ ■ Tool definitions/);
+    assert.match(t, /until new session/);
+    assert.match(t, /new session 50%/);
+    assert.match(t, /auto-compact 63%/);
+    assert.match(lines.at(-1)!, /^╰─+╯$/);
+  }
+});
+
+test("컨텍스트 뷰 줄이기 [BEHAVIOR]: 모자라면 설명 → 빈 줄 → 소계 순서로 빼고, 그래도 모자라면 목록을 스크롤하되 테두리 · 고른 줄 · 키 안내는 남긴다", async () => {
+  const V = await viewMod();
+  const b = await viewBreakdown();
+  const st = V.initialViewState("work");
+  const at = (height: number, state = st) => plainLines(V.renderContextView({ m: vm, g: vg, width: 60, height, breakdown: b, modelId: "m", state, st: tagStyle() }));
+  const full = at(40);
+  const h = full.length;
+  const has = (l: string[], s: string) => l.some((x) => x.includes(s));
+  assert.ok(has(full, "Total from the server"));
+  const a = at(h - 1);
+  assert.ok(!has(a, "Total from the server") && has(a, "Loaded at start"), "설명 줄이 먼저");
+  const c = at(h - 4);
+  assert.ok(!has(c, "Total from the server"));
+  assert.equal(c.filter((x) => /^│ +│$/.test(x)).length, 0, "빈 줄도 빠졌다");
+  assert.ok(has(c, "Loaded at start"), "소계는 아직 있다");
+  const d = at(h - 6);
+  assert.ok(!has(d, "Loaded at start") || !has(d, "Added by the conversation"), "소계가 빠지기 시작");
+  for (const rows of [8, 7, 6]) {
+    const s = at(rows);
+    assert.ok(s.length <= rows, `${rows}줄: ${s.length}`);
+    assert.match(s[0], /^╭/); assert.match(s.at(-1)!, /^╰/);
+    assert.ok(has(s, "Esc Close"), `${rows}: 키 안내`);
+    assert.ok(has(s, "▸"), `${rows}: 고른 줄`);
+  }
+  // 고른 줄이 목록 아래쪽이어도 스크롤되어 보인다
+  assert.ok(has(at(7, V.initialViewState("work")), "▸ ■ Work record"));
+  assert.ok(has(at(7, V.initialViewState("tools")), "▸ ■ Tool definitions"));
+});
+
+test("컨텍스트 뷰 너무 작음 [BEHAVIOR]: 뷰가 들어갈 수 없으면 안내 한 줄(상자)을 그리고 줄 수를 넘지 않는다", async () => {
+  const V = await viewMod();
+  const b = await viewBreakdown();
+  const small = (width: number, height: number) => V.renderContextView({ m: vm, g: vg, width, height, breakdown: b, state: V.initialViewState(), st: tagStyle() });
+  assert.ok(plainLines(small(60, 4)).join("\n").includes("Too small"));
+  assert.ok(small(60, 4).length <= 4);
+  const one = small(60, 1);
+  assert.equal(one.length, 1);
+  assert.ok(one[0].startsWith("Too small"));
+  assert.ok(small(30, 30).every((l) => vw(l) <= 30));
+  assert.equal(small(60, 0).length <= 1, true);
+});
+
+test("컨텍스트 뷰 모를 때 [BEHAVIOR]: 압축 직후와 요청 전은 막대 · 퍼센트 없이 추정만 (명세 §3 모르는 상태)", async () => {
+  const V = await viewMod();
+  const M = await ctxMod();
+  const render = (b: any) => plainLines(V.renderContextView({ m: vm, g: vg, width: 60, height: 40, breakdown: b, modelId: "m", state: V.initialViewState(), st: tagStyle() })).join("\n");
+  const after = render(M.buildBreakdown(M.measureRequest(requestMessages(), { source: "compaction" }), { tokens: null, contextWindow: 131_072 }, windowInput));
+  assert.match(after, /Usage is known after the next reply/);
+  assert.match(after, /Just compacted: no count from the server yet\./);
+  assert.match(after, /Items below are estimates only: about \d/);
+  assert.ok(!/%/.test(after.split("Loaded at start")[0]), "퍼센트 · 막대 없음");
+  assert.ok(!after.includes("until"));
+  const start = render(M.buildBreakdown(M.measureStart({ customPrompt: "p" } as any, [tool("read")]), { tokens: null, contextWindow: 131_072 }, windowInput));
+  assert.match(start, /No request sent yet/);
+  assert.ok(!start.includes("Usage is known"));
+});
+
+test("컨텍스트 뷰 경고 · NO_COLOR [BEHAVIOR]: 새 세션 지점을 넘으면 `New session on next message`(warning), NO_COLOR 는 남은 칸이 `·`", async () => {
+  const V = await viewMod();
+  const over = await viewBreakdown({ tokens: 70_000, contextWindow: 131_072 });
+  const t = V.renderContextView({ m: vm, g: vg, width: 60, height: 40, breakdown: over, state: V.initialViewState(), st: tagStyle() }).join("\n");
+  assert.ok(t.includes("\x1b[33mNew session on next message"));
+  const nc = plainLines(V.renderContextView({ m: vm, g: vg, width: 60, height: 40, breakdown: await viewBreakdown(), state: V.initialViewState(), st: tagStyle(true) }));
+  const bar = nc[2];
+  assert.match(bar, /[█▀]+·+/, "채움 뒤에 `·` 로 남은 칸");
+  const colored = plainLines(V.renderContextView({ m: vm, g: vg, width: 60, height: 40, breakdown: await viewBreakdown(), state: V.initialViewState(), st: tagStyle(false) }));
+  assert.ok(!colored[2].includes("·"));
+  assert.equal(vw(bar), 60);
+  // 작은 종류도 한 칸 이상
+  const M = await ctxMod();
+  const tiny = M.buildBreakdown(M.measureRequest(requestMessages(), {}), { tokens: 1_000_000, contextWindow: 2_000_000 }, { ...windowInput, window: 2_000_000 });
+  const cells = V.barCells(tiny, 56, tagStyle(true), vg);
+  assert.equal(cells.length, 56);
+});
+
+test("컨텍스트 뷰 자세히 [BEHAVIOR]: 큰 것부터, 넘치면 `<n> more`, ▼ 로 이어 보고, Esc 는 한 단계씩", async () => {
+  const V = await viewMod();
+  const M = await ctxMod();
+  const many = requestMessages();
+  for (let i = 0; i < 30; i++) many.push({ role: "user", content: `question ${i} ${"x".repeat(i * 7)}`, timestamp: 10 + i });
+  const b = M.buildBreakdown(M.measureRequest(many, {}), { tokens: 60_000, contextWindow: 131_072 }, windowInput);
+  const rows = V.detailCapacity(24);
+  let s = V.initialViewState("messages");
+  s = V.nextViewState(s, "enter", b, rows).state;
+  assert.equal(s.screen, "detail");
+  const draw = (state: any) => plainLines(V.renderContextView({ m: vm, g: vg, width: 60, height: 24, breakdown: b, state, st: tagStyle() }));
+  const first = draw(s);
+  const all = first.join("\n");
+  assert.match(all, /Context › Messages/);
+  assert.match(all, /Largest first, in the current request only\./);
+  assert.match(all, /▲▼ Move  Esc Back/);
+  assert.match(all, /\d+ more/);
+  assert.ok(first.length <= 24);
+  assert.ok(first.every((l) => vw(l) === 60));
+  // ▼ 를 `more` 줄까지 눌러 펼치면 뒤 항목이 이어진다
+  let t = s;
+  for (let i = 0; i < rows + 3; i++) t = V.nextViewState(t, "down", b, rows).state;
+  assert.ok(t.detail.expanded);
+  const later = draw(t).join("\n");
+  assert.ok(!/\d+ more/.test(later), "펼치면 more 줄이 사라진다");
+  assert.match(later, /▸/);
+  // ▲ 로 되돌아가도 고른 줄은 창 안에 있다
+  for (let i = 0; i < 50; i++) t = V.nextViewState(t, "up", b, rows).state;
+  assert.equal(t.detail.sel, 0);
+  // Esc: 자세히 → 보통, 보통 → 닫기
+  const back = V.nextViewState(t, "escape", b, rows);
+  assert.equal(back.state.screen, "main");
+  assert.ok(!back.close);
+  assert.ok(V.nextViewState(back.state, "escape", b, rows).close);
+  // 보통 화면의 ▲▼ 는 끝에서 멈추고 (돌아 감기지 않는다) Enter 는 고른 종류의 자세히
+  const top = V.nextViewState(V.initialViewState("system"), "up", b, rows).state;
+  assert.equal(top.selected, "system");
+});
+
+test("컨텍스트 뷰 자리 [CONTRACT]: 입력창(자동완성 · 여러 줄 포함)과 바 · 푸터 위, 폭 60 (56칸 화면은 54)", async () => {
+  const { viewLayout } = await import("../agent/extensions/oxygen-pi-tui/context-ui.ts");
+  assert.deepEqual(viewLayout(24, 80, 3, 1), { width: 60, height: 24 - (3 + 1 + 1), bottom: 5 });
+  assert.equal(viewLayout(24, 56, 3, 0).width, 54);
+  assert.equal(viewLayout(24, 80, 9, 1).height, 24 - 11, "입력창이 커지면 창은 줄어든다");
+  assert.equal(viewLayout(5, 80, 9, 1).height, 0, "음수가 되지 않는다");
+});
+
+test("컨텍스트 뷰 공유 표면 [BEHAVIOR]: 입력창이 없으면 ctx 항목이 없고, 붙이면 토글이 뷰 열기 · 닫기 (TUI 가 아니면 아무 일도 하지 않는다)", async () => {
+  const { ContextUi, runContextCommand, CTX_KEY } = await import("../agent/extensions/oxygen-pi-tui/context-ui.ts");
+  const { ContextTracker } = await import("../agent/extensions/oxygen-pi-tui/context-tracker.ts");
+  const G = await import("../agent/extensions/oxygen-pi-tui/glyphs.ts");
+  const pi: any = { getSettings: () => ({}), getAllTools: () => [] };
+  const ui = new ContextUi(pi, new ContextTracker(), G.glyphs("unicode"), { matches: () => false, measure: vm });
+  ui.publish();
+  try {
+    const shared = (globalThis as any)[CTX_KEY];
+    assert.equal(shared.available(), false);
+    let shown = 0;
+    let closed = 0;
+    const ctx: any = { mode: "tui", model: { id: "m" }, getContextUsage: () => ({ tokens: 10, contextWindow: 100_000, percent: 0.01 }), ui: { custom: (_f: any, o: any) => { shown++; o.onHandle({ hide() {} }); return new Promise(() => {}); } } };
+    ui.bind(ctx);
+    assert.equal(shared.available(), true);
+    shared.setSelected(true);
+    assert.equal(ui.isSelected(), true);
+    shared.toggle();
+    assert.equal(shown, 1);
+    assert.equal(shared.isOpen(), true);
+    shared.toggle();
+    assert.equal(shared.isOpen(), false, "다시 고르면 닫힌다");
+    ui.toggle(); ui.toggle();
+    assert.equal(shown, 2);
+    ui.bind(null);
+    assert.equal(shared.available(), false, "입력창을 떼면 ctx 항목이 없다");
+    assert.equal(shared.isOpen(), false, "입력창을 떼면 뷰도 닫혀 초점이 남지 않는다");
+    void closed;
+    const plain: any = { mode: "print", ui: { custom: () => { throw new Error("TUI 가 아님"); } } };
+    ui.bind(plain);
+    runContextCommand(ui, plain);   // 던지지 않는다
+    assert.equal(ui.isOpen(), false);
+  } finally { ui.unpublish(); }
+  assert.equal((globalThis as any)[CTX_KEY], undefined);
+});
+
+// ---------------------------------------------------------------- 컨텍스트 뷰 보강: 내려가기 · 글자 정리 · 기호 · 수명 · 클릭 · 바 키
+const manyMessages = (n: number): any[] => {
+  const list = requestMessages();
+  for (let i = 0; i < n; i++) list.push({ role: "user", content: `question ${i} ${"x".repeat(i * 13)}`, timestamp: 100 + i });
+  return list;
+};
+const selectedLabel = (lines: string[]) => plainLines(lines).find((l) => l.includes("▸"))?.replace(/^│ ▸ /, "").replace(/ +\d[\d.]*K? *│$/, "").trim();
+
+test("컨텍스트 뷰 자세히 [BEHAVIOR]: ▼ 를 끝까지 눌러 가면 모든 항목이 한 번씩 고른 줄이 된다 (`<n> more` 줄 다음은 첫 숨은 항목)", async () => {
+  const V = await viewMod();
+  const b = await viewBreakdown({ tokens: 60_000, contextWindow: 131_072 }, windowInput, manyMessages(40));
+  const entries = b.categories.find((c: any) => c.id === "messages")!.entries;
+  assert.ok(entries.length >= 40);
+  for (const height of [12, 14, 18, 24, 30]) {
+    const rows = V.detailCapacity(height);
+    const draw = (state: any) => V.renderContextView({ m: vm, g: vg, width: 60, height, breakdown: b, state, st: tagStyle() });
+    let s = V.nextViewState(V.initialViewState("messages"), "enter", b, rows).state;
+    const seen: string[] = [];
+    let steps = 0;
+    for (; steps < entries.length + 5; steps++) {
+      const lines = draw(s);
+      assert.ok(lines.length <= height, `${height}: 줄 수`);
+      const sel = selectedLabel(lines);
+      assert.ok(sel, `${height}: 고른 줄이 항상 보인다 (step ${steps})`);
+      seen.push(sel!);
+      const next = V.nextViewState(s, "down", b, rows).state;
+      if (JSON.stringify(next.detail) === JSON.stringify(s.detail)) break;
+      s = next;
+    }
+    const drawnAsSelected = new Set(seen);
+    const missing = entries.filter((e: any) => !drawnAsSelected.has(e.label)).map((e: any) => e.label);
+    assert.deepEqual(missing, [], `${height}칸 높이: 고른 줄이 된 적 없는 항목`);
+    // 위로 되돌아갈 때도 같은 항목을 거친다
+    for (let i = 0; i < entries.length + 5; i++) s = V.nextViewState(s, "up", b, rows).state;
+    assert.equal(selectedLabel(draw(s)), entries[0].label, `${height}: ▲ 로 처음까지`);
+  }
+});
+
+test("컨텍스트 뷰 글자 정리 [CONTRACT]: 도구 인자 · 경로 · 이름 · 표시 이름의 제어 문자(C0 · DEL · C1 · ESC · 줄바꿈)는 창에 닿지 않는다", async () => {
+  const V = await viewMod();
+  const M = await ctxMod();
+  const evil = "ok\x1b[2J\x1b]52;c;QUJD\x07\x00\x7f\x9b\nline2\r\u2028end";
+  assert.equal(V.cleanText(evil).match(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/), null);
+  assert.equal(V.cleanText("a\nb\tc"), "a b c", "줄바꿈 · 탭은 빈칸 하나로");
+  assert.equal(V.cleanText("a\u00ad\u200b\u200d\u200f\u2060\u2064\ufeffb 한글"), "ab 한글", "폭 0 글자는 터미널마다 폭을 다르게 세어 테두리가 밀린다");
+  const msgs: any[] = [
+    { role: "system", content: "", timestamp: 1, sections: { preamble: "p", skills: SKILLS_SECTION([`sk${evil}`]), project_context: FILES_SECTION([[`C:\\a${evil}\\AGENTS.md`, "x"]]) }, toolsAdded: [{ ...tool(`tl${evil}`) }] },
+    { role: "user", content: "q", timestamp: 2 },
+    { role: "assistant", content: [{ type: "toolCall", id: "c1", name: `rd${evil}`, arguments: { path: `src/${evil}.ts` } }], timestamp: 3 },
+    { role: "toolResult", toolCallId: "c1", toolName: `rd${evil}`, content: [{ type: "text", text: "body" }], isError: false, timestamp: 4 },
+    { role: "custom", customType: `oxy-${evil}`, content: "x", display: false, timestamp: 5 },
+    { role: "custom", customType: `zz${evil}`, content: "x", display: true, timestamp: 6 },
+  ];
+  const b = M.buildBreakdown(M.measureRequest(msgs, {}), { tokens: 5000, contextWindow: 131_072 }, windowInput);
+  for (const id of b.categories.map((c: any) => c.id)) {
+    let s: any = V.initialViewState(id);
+    for (const screen of ["main", "detail"]) {
+      s = screen === "main" ? s : V.nextViewState(s, "enter", b, 10).state;
+      const raw = V.renderContextView({ m: vm, g: vg, width: 60, height: 30, breakdown: b, modelId: `m${evil}`, state: s, st: tagStyle() }).join("\n");
+      assert.deepEqual((raw.match(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g) ?? []).filter((c) => c !== "\n" && c !== "\x1b"), [], `${id}/${screen}`);
+      assert.ok(!raw.includes("\x1b]52"), `${id}/${screen}: OSC 52`);
+      assert.ok(!raw.includes("\x1b[2J"), `${id}/${screen}: 화면 지우기`);
+      assert.ok(!raw.includes("\x07"), `${id}/${screen}: BEL`);
+    }
+  }
+});
+
+test("컨텍스트 항목 [BEHAVIOR]: 도구 호출의 대상은 알려진 키에서만 (임의의 글 인자는 보이지 않는다)", async () => {
+  const M = await ctxMod();
+  const one = (args: any) => M.measureRequest([
+    { role: "assistant", content: [{ type: "toolCall", id: "c", name: "t", arguments: args }], timestamp: 1 },
+    { role: "toolResult", toolCallId: "c", toolName: "t", content: [{ type: "text", text: "r" }], isError: false, timestamp: 2 },
+  ], {}).categories.results.entries[0].target;
+  assert.equal(one({ path: "a/b.ts", other: "x" }), "a/b.ts");
+  assert.equal(one({ secretToken: "hunter2-not-a-target" }), undefined, "모르는 키의 글은 대상이 아니다");
+  assert.equal(one({}), undefined);
+});
+
+test("컨텍스트 뷰 기호 [CONTRACT]: 화면 기호는 glyphs.ts 한 곳에서, ascii 모드는 1칸 ASCII 만", async () => {
+  const V = await viewMod();
+  const b = await viewBreakdown();
+  const fits = (s: string) => /^[\x20-\x7e]*$/.test(s);
+  for (const state of [V.initialViewState("tools"), V.nextViewState(V.initialViewState("tools"), "enter", b, 10).state]) {
+    const lines = plainLines(V.renderContextView({ m: vm, g: vgA, width: 60, height: 30, breakdown: b, modelId: "m", state, st: tagStyle() }));
+    assert.ok(lines.every((l) => vw(l) === 60), "ascii: 폭");
+    const bad = lines.filter((l) => !fits(l));
+    assert.deepEqual(bad, [], "ascii 모드에 ASCII 가 아닌 글자가 남았다");
+  }
+  const long = await ctxMod().then((M) => M.buildBreakdown(M.measureRequest([
+    { role: "assistant", content: [{ type: "toolCall", id: "c", name: "read", arguments: { path: "src/deep/".repeat(12) + "a.ts" } }], timestamp: 1 },
+    { role: "toolResult", toolCallId: "c", toolName: "read", content: [{ type: "text", text: "r" }], isError: false, timestamp: 2 },
+  ], {}), { tokens: 5000, contextWindow: 131_072 }, windowInput));
+  const cut = plainLines(V.renderContextView({ m: vm, g: vgA, width: 60, height: 30, breakdown: long, modelId: "m", state: V.nextViewState(V.initialViewState("results"), "enter", long, 10).state, st: tagStyle() }));
+  assert.ok(cut.some((l) => l.includes("src/deep/")) && cut.every(fits), "ascii: 줄인 경로도 ASCII 로");
+  const uni = plainLines(V.renderContextView({ m: vm, g: vgU, width: 60, height: 30, breakdown: b, modelId: "m", state: V.initialViewState("tools"), st: tagStyle() })).join("\n");
+  for (const ch of ["▸", "■", "▲", "▼", "◆"]) assert.ok(uni.includes(ch), ch);
+  for (const k of ["meter", "meterAlt", "pointer", "square", "up", "down", "prompt", "more"]) {
+    assert.equal(typeof (vgU as any)[k], "string", `unicode.${k}`);
+    assert.equal(vw((vgA as any)[k]) >= 1, true, `ascii.${k}`);
+    assert.match((vgA as any)[k], /^[\x20-\x7e]+$/, `ascii.${k}`);
+  }
+  const src = (await import("node:fs")).readFileSync(new URL("../agent/extensions/oxygen-pi-tui/context-view.ts", import.meta.url), "utf8");
+  const code = src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+  assert.equal(code.match(/[█▀▲▼▸■›…◆]/g), null, "context-view.ts 의 코드에 기호 글자가 직접 있다");
+});
+
+test("컨텍스트 뷰 색 기준 [BEHAVIOR]: 자동 압축 지점 − 5%p 가 0 이하면 85% 기준으로 (빨강이 0% 부터 켜지지 않는다)", async () => {
+  const E = await edMod();
+  assert.equal(E.usageLevelAt(10, 3), "normal");
+  assert.equal(E.usageLevelAt(10, 5), "normal");
+  assert.equal(E.usageLevelAt(86, 5), "error");
+  assert.equal(E.usageLevelAt(10, 5.1), "error", "0.1%p 보다 크면 그 기준: 경계 바로 위");
+});
+
+test("컨텍스트 뷰 수명 [BEHAVIOR]: Esc · Ctrl+C · Ctrl+D · 입력창 떼기 · 다시 고르기가 모두 뷰를 닫고 초점을 남기지 않는다", async () => {
+  const { ContextUi } = await import("../agent/extensions/oxygen-pi-tui/context-ui.ts");
+  const { ContextTracker } = await import("../agent/extensions/oxygen-pi-tui/context-tracker.ts");
+  const fake = () => {
+    const rec = { factory: 0, done: 0, comp: null as any, hidden: 0, renders: 0 };
+    const pi: any = { getSettings: () => ({}), getAllTools: () => [] };
+    const ui = new ContextUi(pi, new ContextTracker(), vgU, { matches: (d: string, k: string) => d === k, measure: vm });
+    const theme: any = { fg: (_t: string, s: string) => s, bg: (_t: string, s: string) => s, bold: (s: string) => s, appearance: "dark", getColorMode: () => "truecolor" };
+    const tui: any = { terminal: { rows: 25, columns: 80 }, requestRender: () => { rec.renders++; } };
+    const ctx: any = {
+      mode: "tui", model: { id: "m" }, getContextUsage: () => ({ tokens: 1000, contextWindow: 100_000, percent: 1 }),
+      ui: { custom: (factory: any, o: any) => { rec.factory++; rec.comp = factory(tui, theme, {}, () => { rec.done++; }); o.onHandle({ hide() { rec.hidden++; } }); return new Promise(() => {}); } },
+    };
+    ui.bind(ctx);
+    return { rec, ui, ctx, tui };
+  };
+  for (const key of ["escape", "ctrl+c", "ctrl+d"]) {
+    const { rec, ui } = fake();
+    ui.toggle();
+    assert.equal(rec.factory, 1);
+    assert.equal(ui.isOpen(), true);
+    rec.comp.handleInput(key);
+    assert.equal(rec.done, 1, `${key}: done 호출`);
+    assert.equal(ui.isOpen(), false, `${key}: 닫힘`);
+    rec.comp.handleInput("escape");   // 닫힌 뒤의 키는 아무 일도 하지 않는다
+    assert.equal(rec.done, 1);
+  }
+  const a = fake();
+  a.ui.toggle();
+  a.rec.comp.handleInput("down"); a.rec.comp.handleInput("enter");
+  assert.equal(a.rec.done, 0, "↓ · Enter 는 자세히로 들어갈 뿐 닫지 않는다");
+  a.rec.comp.handleInput("escape");
+  assert.equal(a.rec.done, 0, "자세히에서 Esc 는 한 단계 뒤로");
+  a.rec.comp.handleInput("escape");
+  assert.equal(a.rec.done, 1);
+  const b = fake();
+  b.ui.toggle();
+  b.ui.bind(null);
+  assert.equal(b.rec.done, 1, "입력창을 떼면 done");
+  assert.equal(b.ui.isOpen(), false);
+  const c = fake();
+  c.ui.toggle(); c.ui.toggle();
+  assert.equal(c.rec.done, 1, "다시 고르면 닫힌다");
+  const d = fake();
+  d.ui.toggle();
+  d.ui.close();
+  d.ui.close();
+  assert.equal(d.rec.done, 1, "두 번 닫아도 done 은 한 번");
+  // 세션이 바뀌어 새 ctx 를 붙이면 앞 뷰는 닫힌 채
+  const e = fake();
+  e.ui.toggle();
+  e.ui.bind(null);
+  e.ui.bind(e.ctx);
+  assert.equal(e.ui.isOpen(), false);
+});
+
+test("컨텍스트 뷰 클릭 [BEHAVIOR]: `ctx …` 범위 안은 토글, 한 칸 밖 · 다른 행은 토글하지 않고 열려 있으면 닫는다", async () => {
+  const { handleCtxClick } = await import("../agent/extensions/oxygen-pi-tui/context-ui.ts");
+  const mk = (open: boolean) => { const calls = { toggle: 0, close: 0 }; return { calls, ui: { isOpen: () => open, toggle: () => { calls.toggle++; }, close: () => { calls.close++; } } }; };
+  const span = { start: 42, end: 58 };
+  const ev = (x: number, y: number, extra: any = {}) => ({ type: "click", button: "left", x, y, ...extra });
+  const hit = (x: number, y: number, open = false, e: any = {}) => { const m = mk(open); const r = handleCtxClick(m.ui, ev(x, y, e), 2, span); return { ...m.calls, r }; };
+  assert.deepEqual(hit(42, 2), { toggle: 1, close: 0, r: true }, "시작 칸");
+  assert.deepEqual(hit(57, 2), { toggle: 1, close: 0, r: true }, "끝 칸");
+  assert.deepEqual(hit(41, 2), { toggle: 0, close: 0, r: false }, "한 칸 앞");
+  assert.deepEqual(hit(58, 2), { toggle: 0, close: 0, r: false }, "한 칸 뒤 (꼬리)");
+  assert.deepEqual(hit(50, 1), { toggle: 0, close: 0, r: false }, "다른 행");
+  assert.deepEqual(hit(41, 2, true), { toggle: 0, close: 1, r: false }, "열려 있을 때 밖을 누르면 닫는다");
+  assert.deepEqual(hit(50, 0, true), { toggle: 0, close: 1, r: false });
+  assert.deepEqual(hit(50, 2, true), { toggle: 1, close: 0, r: true }, "열려 있을 때 범위 안은 토글(닫기)");
+  assert.deepEqual(hit(50, 2, false, { button: "right" }), { toggle: 0, close: 0, r: false }, "오른쪽 버튼은 무시");
+  assert.deepEqual(hit(50, 2, false, { type: "press" }), { toggle: 0, close: 0, r: false });
+  const none = mk(false);
+  assert.equal(handleCtxClick(none.ui, ev(50, 2), 2, null), false, "범위를 모르면(첫 그리기 전) 아무것도 하지 않는다");
+  assert.equal(handleCtxClick(none.ui, ev(50, 2), -1, span), false, "아랫줄을 못 찾았으면 토글하지 않는다");
+});
+
+test("컨텍스트 뷰 명령 [BEHAVIOR]: Oxygen 화면이 꺼져 있으면 한국어 안내, TUI 가 아니면 조용히", async () => {
+  const { ContextUi, runContextCommand } = await import("../agent/extensions/oxygen-pi-tui/context-ui.ts");
+  const { ContextTracker } = await import("../agent/extensions/oxygen-pi-tui/context-tracker.ts");
+  const ui = new ContextUi({ getSettings: () => ({}), getAllTools: () => [] } as any, new ContextTracker(), vgU, { matches: () => false, measure: vm });
+  const notes: Array<[string, string]> = [];
+  const tuiCtx: any = { mode: "tui", ui: { notify: (m: string, k: string) => notes.push([m, k]), custom: () => { throw new Error("열리면 안 된다"); } } };
+  runContextCommand(ui, tuiCtx);
+  assert.equal(notes.length, 1);
+  assert.match(notes[0][0], /Oxygen 화면/);
+  assert.match(notes[0][0], /\/oxygen-pi-tui on/);
+  assert.ok(/[가-힣]/.test(notes[0][0]));
+  const pr: any = { mode: "print", ui: { notify: () => { throw new Error("알리면 안 된다"); } } };
+  runContextCommand(ui, pr);
+});
+
+test("하단 바 키 [BEHAVIOR]: 컨텍스트 뷰가 열려 있으면 바는 초점을 놓고 키를 그대로 넘긴다 (Esc · Enter · ←→ 를 삼키지 않는다)", async () => {
+  const { barKeyStep, barItems } = await import("../agent/extensions/oxy-monitor/bar.ts");
+  for (const key of ["left", "right", "enter", "up", "escape", "other"] as const) {
+    assert.deepEqual(barKeyStep(2, 3, key, true), { focus: -1, consume: false, activate: false }, `${key}: 뷰가 열려 있다`);
+  }
+  assert.deepEqual(barKeyStep(0, 3, "right", false), { focus: 1, consume: true, activate: false });
+  assert.deepEqual(barKeyStep(2, 3, "right", false), { focus: 0, consume: true, activate: false }, "끝에서 처음으로 돈다");
+  assert.deepEqual(barKeyStep(0, 3, "left", false), { focus: 2, consume: true, activate: false });
+  assert.deepEqual(barKeyStep(1, 3, "enter", false), { focus: 1, consume: true, activate: true });
+  assert.deepEqual(barKeyStep(1, 3, "up", false), { focus: -1, consume: true, activate: false });
+  assert.deepEqual(barKeyStep(1, 3, "escape", false), { focus: -1, consume: true, activate: false });
+  assert.deepEqual(barKeyStep(1, 3, "other", false), { focus: -1, consume: false, activate: false }, "글자 키는 입력창으로");
+  // 바의 Enter 가 ctx 항목에서 ctx 표면의 토글이 된다
+  const items = barItems({ active: 1, recent: 0 }, { hasContent: true, done: 1, total: 2, node: "n1" }, new Set(), { available: true, open: false });
+  const step = barKeyStep(2, items.length, "enter", false);
+  assert.equal(step.activate, true);
+  assert.equal(items[step.focus].kind, "ctx");
+});
+
+test("컨텍스트 추적 [BEHAVIOR]: 이어 받은 세션(메시지가 있는 session_start)은 요청 전이 아니라 서버 총합 기준으로 보인다", async () => {
+  const T = await import("../agent/extensions/oxygen-pi-tui/context-tracker.ts");
+  const M = await ctxMod();
+  const t = new T.ContextTracker();
+  const messages = requestMessages().filter((m: any) => m.role !== "system");
+  const start = M.measureStart({ customPrompt: "p", contextFiles: [{ path: "/a/AGENTS.md", content: "x" }] } as any, [tool("read"), tool("bash")]);
+  t.seed(messages, start);
+  const usage = { tokens: 52_437, contextWindow: 131_072 };
+  const b = T.currentBreakdown({ tracker: t, usage, model: undefined, settings: { compaction: { enabled: true, reserveTokens: 49_152 } }, workRecord: false });
+  assert.equal(b.state, "known", "이어 받은 세션 + 서버 총합 = 아는 상태");
+  assert.equal(b.categories.reduce((s: number, k: any) => s + k.tokens, 0), 52_437);
+  assert.equal(b.categories.find((k: any) => k.id === "tools")!.count, 2, "도구는 시작 옵션에서");
+  assert.ok(b.categories.find((k: any) => k.id === "messages")!.count >= 2, "대화는 세션 메시지에서");
+  const noUsage = T.currentBreakdown({ tracker: t, usage: { tokens: null, contextWindow: 131_072 }, model: undefined, settings: {}, workRecord: false });
+  assert.equal(noUsage.state, "unknown-total", "pi 는 압축 직후에만 총합을 null 로 준다: 대화가 있으니 요청 전이 아니다");
+  // 세션에 저장된 시스템 메시지(절 · 도구)가 있으면 그것이 우선이고, 시작 옵션이 비어 있다고 0 으로 덮지 않는다
+  const withSystem = new T.ContextTracker();
+  withSystem.seed(requestMessages(), M.measureStart(undefined, []));
+  assert.equal(withSystem.latest()!.categories.tools.count, 2, "저장된 시스템 메시지의 도구");
+  assert.equal(withSystem.latest()!.categories.skills.count, 3);
+  assert.ok(withSystem.latest()!.categories.files.tokens > 0);
+  // 세션 시작 때는 시스템 프롬프트 옵션이 아직 없다: 뷰를 열 때의 시작 옵션으로 처음부터 실리는 것만 다시 채운다
+  const early = new T.ContextTracker();
+  early.seed(messages, M.measureStart(undefined, []));
+  assert.equal(early.latest()!.categories.tools.count, 0);
+  early.refreshStart(start);
+  assert.equal(early.latest()!.categories.tools.count, 2, "열 때의 도구 정의");
+  assert.equal(early.latest()!.source, "resume");
+  assert.ok(early.latest()!.categories.messages.count >= 2, "대화는 그대로");
+  const live = new T.ContextTracker();
+  live.onRequest(requestMessages(), {});
+  const before = live.latest();
+  live.refreshStart(M.measureStart(undefined, []));
+  assert.equal(live.latest(), before, "실제 요청으로 센 값은 건드리지 않는다");
+  const fresh = new T.ContextTracker();
+  fresh.seed([], start);
+  assert.equal(fresh.latest(), null, "메시지가 없으면 심지 않는다 (새 세션)");
+  t.onRequest(requestMessages(), {});
+  assert.equal(t.latest()!.source, "request", "다음 요청이 새로 센 값으로 바꾼다");
+});
+
+test("컨텍스트 뷰 한 번 읽기 [BEHAVIOR]: 아랫줄 색 기준은 이미 아는 창 크기를 받아 사용량을 다시 읽지 않는다", async () => {
+  const { ContextUi } = await import("../agent/extensions/oxygen-pi-tui/context-ui.ts");
+  const { ContextTracker } = await import("../agent/extensions/oxygen-pi-tui/context-tracker.ts");
+  let reads = 0;
+  const ui = new ContextUi({ getSettings: () => ({ compaction: { enabled: true, reserveTokens: 49_152 } }), getAllTools: () => [] } as any, new ContextTracker(), vgU, { matches: () => false, measure: vm });
+  const ctx: any = { model: { provider: "p", id: "m" }, getContextUsage: () => { reads++; return { tokens: 1, contextWindow: 131_072, percent: 0 }; } };
+  assert.equal(ui.level(ctx, 58, 131_072), "error");
+  assert.equal(ui.level(ctx, 55, 131_072), "warning");
+  assert.equal(reads, 0);
 });

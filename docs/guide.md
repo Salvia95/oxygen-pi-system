@@ -429,6 +429,9 @@ pi 문서상 mintty(기본 Git Bash 창)에서는 화면에 이상한 문자가 
   입력창 아래 **하단 바**(`▸ jobs 2 실행 중 · 1 완료   ▸ flow 3/7`)에서도 연다: 빈 입력창에서 ↓ 로 들어가 ←→ 로 고르고 Enter (↑ · Esc 로 입력창),
   또는 클릭 (pi fullscreen 모드). psmux 안에서는 입력창 위 작업 목록 대신 바를 쓰고, psmux 밖에서는 바의 Enter 가 `/jobs` · `/flow` 를 연다.
   pi 를 끝내면 함께 닫힌다. 끄기: `OXY_MONITOR=off`.
+- **컨텍스트 뷰** ([docs/context-view-spec.md](context-view-spec.md)): 입력창 아래 테두리의 `ctx 40% · 52K/131K` 를 고르면 무엇이 컨텍스트를 차지하는지 종류별로 보인다.
+  하단 바에서 ←→ 로 `ctx` 까지 가서 Enter, 클릭 (pi fullscreen 모드), 또는 `/context`. Enter 로 항목별 크기, Esc 로 닫는다. psmux 밖에서도 열린다.
+  합계는 서버가 센 값이고 항목별 크기는 추정이다. `ctx` 는 50% 부터 주의색, 자동 압축까지 5% 남으면 빨강이다.
 - `oxy mux [pi 인자…]`: 설정과 관계없이 이번만 psmux 세션 안에서 실행한다.
   창을 닫아도 세션은 남으므로 `oxy` 로 이어서 쓸 수 있다. 세션 안에서는 `/jobs` 의 로그를 옆 pane 으로 연다.
 - 실행 중인 `psmux.exe` 는 덮어쓸 수 없어서, 설치 TUI 의 업데이트·제거는 하네스 psmux 세션을 확인받고 종료한 뒤 진행한다.

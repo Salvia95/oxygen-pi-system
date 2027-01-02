@@ -11,6 +11,8 @@ export interface Glyphs {
   brand: string; prompt: string; sep: string; more: string;
   system: string;   // 시스템 작업 줄 (flow_plan · flow_note · flow_show, docs/pi-tui-spec.md §7.5)
   spinner: readonly string[];
+  // 컨텍스트 뷰 (docs/context-view-spec.md §3): 막대 칸 · 고른 줄 · 종류 표시 · 지점 표시 · 방향
+  meter: string; meterAlt: string; meterFree: string; pointer: string; square: string; up: string; down: string;
 }
 
 export const GLYPHS: Record<GlyphMode, Glyphs> = {
@@ -20,6 +22,7 @@ export const GLYPHS: Record<GlyphMode, Glyphs> = {
     tl: "╭", tr: "╮", bl: "╰", br: "╯", teeDown: "┬", teeUp: "┴",
     brand: "◆", prompt: "›", sep: "·", more: "…", system: "◇",
     spinner: ["◐", "◓", "◑", "◒"],
+    meter: "█", meterAlt: "▀", meterFree: "█", pointer: "▸", square: "■", up: "▲", down: "▼",
   },
   ascii: {
     running: "o", ok: "v", fail: "x",
@@ -27,6 +30,7 @@ export const GLYPHS: Record<GlyphMode, Glyphs> = {
     tl: "+", tr: "+", bl: "+", br: "+", teeDown: "+", teeUp: "+",
     brand: "*", prompt: ">", sep: ".", more: "...", system: "+",
     spinner: ["|", "/", "-", "\\"],
+    meter: "#", meterAlt: "=", meterFree: "-", pointer: ">", square: "#", up: "^", down: "v",
   },
 };
 
