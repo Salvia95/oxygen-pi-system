@@ -78,6 +78,7 @@ pane 관리
   - 하단 바에 항목이 없으면 `↓` 를 가로채지 않는다.
   - 다른 확인 경로: `/monitor jobs`, `/monitor flow` 명령.
 - psmux 밖: 바는 그대로 보이고, `Enter`/클릭하면 지금의 `/jobs` 목록 대화상자를 연다. flow 는 `/flow` 보기와 같다.
+- 2027-01-02 부터 `←` `→` 는 Flow → Jobs → ctx 를 오간다. ctx 는 하단 바가 아니라 입력창 아래 테두리에 있고, `Enter` 로 컨텍스트 뷰를 연다: [context-view-spec.md](context-view-spec.md) §2.
 - 구현 (5단계, 2026-11-12): `oxy-monitor/bar.ts` (항목 · 한 줄 · 클릭 범위를 만드는 순수 함수), `index.ts` 의 `setWidget("oxy-bar", 컴포넌트, belowEditor)` + `handleMouse` + `ctx.ui.onTerminalInput`.
   바가 쓰는 요약은 oxy-jobs · oxy-flow 가 `globalThis[Symbol.for("oxy.jobs" | "oxy.flow")]` 로 내보낸다 (`summary()` · `onChange()`).
   - psmux 밖의 `/jobs` · `/flow` 는 `pi.sendUserMessage(…, { expandPromptTemplates: true })` 로 연다. 이 옵션이 없으면 "/jobs" 가 모델에게 보내는 메시지가 된다 (실측).

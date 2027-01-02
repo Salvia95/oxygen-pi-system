@@ -9,11 +9,16 @@
 import { join } from "node:path";
 import { type ExtensionAPI, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { enabled } from "../_lib/common.ts";
+import { measure } from "./measure.ts";
 import { type ChromeState, installEditor, installFooter, installHeader, restoreChrome, sessionCost } from "./chrome.ts";
 import { type TuiConfig, loadConfig, saveConfig } from "./config.ts";
 import { FOLD_KEY, isFolded, registerJobNotices, registerToolRows, setFolded } from "./tools/index.ts";
 import { markUser } from "./user.ts";
 import { RateWindow, isVllmProvider, usageTokens } from "./rate.ts";
+import { measureStart } from "./context-breakdown.ts";
+import { ContextTracker } from "./context-tracker.ts";
+import { ContextUi, runContextCommand } from "./context-ui.ts";
+import { glyphs } from "./glyphs.ts";
 import { matchesKey } from "@earendil-works/pi-tui";
 
 export default function (pi: ExtensionAPI) {
@@ -23,7 +28,13 @@ export default function (pi: ExtensionAPI) {
   let applied = false;
   // vLLM 연결: 금액 대신 1분 요청 · 토큰 수 (rate.ts, docs/pi-tui-spec.md §6.1)
   const llmJson = () => (globalThis as any)[Symbol.for("oxy.llm")]?.llm;
+  // 컨텍스트 뷰가 쓰는 마지막 요청의 종류별 계산 (docs/context-view-spec.md §4). 메모리에만 둔다
+  const context = new ContextTracker();
   const state: ChromeState = { workingSince: null, cost: 0, rates: new RateWindow(), isVllm: (p) => isVllmProvider(p, llmJson()) };
+
+  // 컨텍스트 뷰 (docs/context-view-spec.md). oxy-monitor 와는 oxy.ctx 공유 표면으로만 이어진다
+  const ctxUi = new ContextUi(pi, context, glyphs(cfg.glyphs), { matches: (d, k) => matchesKey(d, k as any), measure });
+  state.ctxUi = ctxUi;
 
   let offKeys: (() => void) | undefined;
   /**
@@ -54,12 +65,14 @@ export default function (pi: ExtensionAPI) {
     installEditor(pi, ctx, cfg, state);
     installFooter(ctx, cfg);
     watchKeys(ctx);
+    ctxUi.bind(ctx);
     applied = true;
   };
   const restore = (ctx: ExtensionContext) => {
     if (ctx.mode !== "tui") return;
     restoreChrome(ctx);
     offKeys?.(); offKeys = undefined;
+    ctxUi.bind(null);
     setFolded(false);
     applied = false;
   };
@@ -70,18 +83,44 @@ export default function (pi: ExtensionAPI) {
   // 사용자 입력 앞 `>` (user.ts). 꺼져 있으면 그대로
   pi.registerMarkdownTransformer((md, c) => (cfg.enabled && c.messageType === "user" ? markUser(md) : md));
 
-  pi.on("session_start", (_e, ctx) => apply(ctx));
+  pi.on("session_start", (_e, ctx) => {
+    ctxUi.publish(); ctxUi.close(); context.reset(); apply(ctx);
+    // 이어 받은 · 이어 가는 · 갈라 낸 세션: 메시지가 이미 있으므로 요청 전이 아니라 세션에서 센다
+    if (ctx.mode === "tui") {
+      try { context.seed(ctx.sessionManager.buildSessionProjection().messages, measureStart((ctx as any).getSystemPromptOptions?.(), pi.getAllTools())); } catch { /* 요청 전으로 둔다 */ }
+    }
+  });
+  pi.on("session_shutdown", () => { ctxUi.bind(null); ctxUi.unpublish(); });
   pi.on("agent_start", () => { state.workingSince = Date.now(); });
   pi.on("agent_settled", () => { state.workingSince = null; });
   pi.on("message_end", (e: any, ctx) => {
     state.cost = sessionCost(ctx);
     const m = e?.message;
     if (m?.role === "assistant" && isVllmProvider(m.provider, llmJson())) state.rates!.tokens(Date.now(), usageTokens(m.usage));
+    if (ctx.mode === "tui") context.onMessageEnd(m);
+  });
+  // 요청 직전의 시스템 절 · 도구 정의 · 메시지를 종류별로 센다. 내용은 바꾸지 않고 (undefined), 계산이 실패해도 요청은 그대로 간다
+  pi.on("context_with_system", (e: any, ctx) => {
+    if (ctx.mode !== "tui") return undefined;
+    let hiddenTools: string[] | undefined;
+    try { hiddenTools = (ctx as any).getSystemPromptOptions?.()?.hiddenTools; } catch { /* 숨긴 도구를 모르면 다 센다 */ }
+    context.onRequest(e?.messages, { hiddenTools });
+    return undefined;
+  });
+  // 압축하면 대화가 줄어든다: 남은 메시지로 다시 센다 (서버 총합은 다음 응답까지 모른다)
+  pi.on("session_compact", (_e: any, ctx) => {
+    if (ctx.mode !== "tui") return;
+    try { context.afterCompaction(ctx.sessionManager.buildSessionProjection().messages); } catch { /* 앞의 계산을 둔다 */ }
   });
   // 요청 하나 (재시도 포함). 내용은 바꾸지 않는다
   pi.on("before_provider_request", (_e: any, ctx) => {
     if (isVllmProvider(ctx.model?.provider, llmJson())) state.rates!.request(Date.now());
     return undefined;
+  });
+
+  pi.registerCommand("context", {
+    description: "컨텍스트 사용 현황 보기 (종류별 토큰)",
+    handler: async (_args, ctx) => { runContextCommand(ctxUi, ctx); },
   });
 
   pi.registerCommand("oxygen-pi-tui", {

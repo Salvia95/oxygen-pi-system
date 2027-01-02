@@ -29,6 +29,7 @@
 | `pi-upgrade` | `docs/upgrade-check-spec.md` §8 pi 단독 업데이트의 빈틈 (Node 요구 버전 · 도구 이름 검사, 설치본 npm 폴더 바꿔 넣기) | 완료 | – | 없음 | 2026-12-14 | a6ce653 | 해당 없음 |
 | `job-lifecycle` | `docs/job-lifecycle-spec.md` 작업 수명 관리 (비정상 종료 뒤 남은 셸 · subagent 회수, 작업 유형별 시간 제한) | 구현 | – | 단계 A 커밋 (47963f7). 단계 B: `/6` · `/7` (6a · 7a) · `/10` 완료 (리뷰 WARNING 0 HIGH → 지적 고침, 2026-12-17 커밋). `/6b` · `/7b` · `/8` · `/11` 완료 · 미커밋 (2026-12-17, 리뷰 BLOCK → 고침, 재리뷰 APPROVE, 사용자 캡처 확인 2026-12-17 "캡쳐 확인했어", 커밋). 다음: `/9` 는 과금 승인 대기. 미승인 승인 지점: 단계 5 · 9 실제 모델 (과금 LLM, 크레딧 없음) · 단계 7 · 8 · 마무리 실측의 사용자 화면 캡처 · 설치본 반영 | 2026-12-16 | 안 됨 | 안 됨 |
 | `system-prompt` | `docs/system-prompt-spec.md` Oxygen Pi 의 SYSTEM.md · Task 와 Job | 구현 | 사용자: 화면 초안 §15 (D1 ~ D4) · `outline` 문구 · 선택 화면의 `ast-grep` 자리 · 인터넷 PC 의 패키지 설치와 문구 | `/1` · `/2a` · `/2b` · `/3a` · `/4` 구현과 리뷰 끝. 2026-12-25 단위 349 · 타입 · 계약 · 위생 · E2E 전체 통과. **설치 흐름(`tests/installer-sandbox.sh`)은 마지막 수정 뒤로 통과한 적 없음** (메모리 부족으로 중단) → 조용한 PC 에서 먼저 돌릴 것. 이어서 `/3b`. `/5` ~ `/7` 은 2026-12-27 뒤 과금 승인 필요 | 2026-12-26 | – | 안 됨 |
+| `context-view` | `docs/context-view-spec.md` 컨텍스트 표시를 고를 수 있게 · 종류별 컨텍스트 뷰 | 검증 | 사용자: 사내 vLLM 토큰 수 비교 승인 (`context-view/1`) | 승인이 오면 `/1` 비교 실측 (부모) | 2027-01-02 | – | 안 됨 |
 
 ## 단계
 
@@ -119,6 +120,9 @@
 | `system-prompt/6` | B · C 측정과 문구 고치기 [과금 LLM 승인 필요] | 예정 | – | – | – |
 | `system-prompt/7` | D · E 측정, 이름과 이어서 시키기 안내 결정 [과금 LLM 승인 필요] | 예정 | – | – | – |
 | `system-prompt/8` | 기본값으로 적용, `oxy-prompt-trim` 제거 | 예정 | – | – | – |
+| `context-view/1` | 가능 여부 확인 · 항목 계산 (§4) | 검증 | 단위 `# pass 367` `# fail 0` (부모 재실행) · `타입 검사 통과` · `pi 계약 검사 통과` · `E2E 통과` · 위생 (HEAD c675f15 + 미커밋) | mock LLM 대화형: 겹침 창 · 테두리 클릭(합성) · 시스템 절 확인, 합계 일치. 남은 것: 사내 vLLM 토큰 수와 비교 [실제 모델 호출 승인 필요] | cli-harness-implementer, 2027-01-02. 명세 §4 · §6 |
+| `context-view/2` | 고르기 (§2) · `ctx` 색 (§3, D4) | 완료 | 단위 `# pass 389` `# fail 0` · `타입 검사 통과` · `pi 계약 검사 통과` · `E2E 통과` (158 PASS, 부모 재실행) · 위생 (HEAD c675f15 + 미커밋) | mock LLM: mintty 80×25 · 56×25 (고름 · 주의 · 빨강), 합성 마우스로 `ctx` 범위 안팎 클릭. 사용자 캡처 확인 2027-01-02 "화면은 괜찮아" | cli-harness-implementer, 2027-01-02. 첫 리뷰 BLOCK(HIGH 1 · MEDIUM 6)을 고침. 다시 리뷰 HIGH 0 · MEDIUM 2, 그것도 고침 `docs/context-view-spec.md` §2 · §6 |
+| `context-view/3` | 뷰 · 자세히 · 값을 모를 때 (§3) | 완료 | `/2` 와 같음 | mock LLM: mintty (열림 · 자세히 · `<n> more` 아래 · 56칸 · 이어 받은 세션 · 압축 직후 · 응답 중), Windows Terminal (열림). 사용자 캡처 확인 2027-01-02 | `/2` 와 같음 · `docs/context-view-spec.md` §3 · §6 |
 
 ## 메모
 

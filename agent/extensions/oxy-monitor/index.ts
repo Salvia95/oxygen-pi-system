@@ -3,6 +3,8 @@
  *   하단 바  ▸ jobs 2 실행 중 · 1 완료   ▸ flow 3/7
  *            빈 입력창에서 ↓ 로 들어가 ←→ 로 고르고 Enter 로 열고 닫는다. ↑ · Esc 는 입력창으로, 글자 키는 입력창에 그대로 들어간다.
  *            클릭도 같다 (pi fullscreen 모드에서만 마우스를 받는다)
+ *            순서는 Flow → Jobs → ctx. ctx 는 입력창 아랫줄의 `ctx …` (oxygen-pi-tui 가 그리고 컨텍스트 뷰를 연다, docs/context-view-spec.md §2):
+ *            키 초점은 여기서 쥐고, 서로 globalThis[Symbol.for("oxy.ctx")] 로만 이어진다. 한쪽이 꺼져 있어도 다른 쪽은 제 일을 한다.
  *   /monitor jobs · /monitor flow   같은 동작
  *   psmux 안($TMUX · $TMUX_PANE)이면 모니터 pane 을, 밖이면 /jobs · /flow 를 연다.
  *   pi 를 끝내면(quit) 이 pi 가 연 모니터 pane 을 닫는다. 모니터는 pi pid 가 사라지면 스스로도 끝난다.
@@ -16,7 +18,7 @@ import { enabled, harnessHome } from "../_lib/common.ts";
 import { resolveMuxTarget } from "../_lib/psmux.ts";
 import { brandEnv, brandFg } from "../oxygen-pi-tui/brand.ts";
 import { glyphs, spinnerFrame } from "../oxygen-pi-tui/glyphs.ts";
-import { type BarKind, type BarRange, type FlowSummary, type JobsSummary, barItems, barLine, itemAt } from "./bar.ts";
+import { type BarKey, type BarKind, type BarRange, type FlowSummary, type JobsSummary, barItems, barKeyStep, barLine, itemAt } from "./bar.ts";
 import { PaneManager, closesMonitorsOnShutdown, monitorCommand, psmuxRunner } from "./pane.ts";
 import { reassertMouseWhenReady } from "./mouse.ts";
 import { type LiveInput, type LiveState, emptyLive, flowEvents, jobEvents, reduceLive } from "./live.ts";
@@ -44,6 +46,9 @@ export function paneManager(): { mgr: PaneManager | null; why?: string } {
 }
 
 const shared = <T>(name: string): T | undefined => (globalThis as any)[Symbol.for(name)];
+
+/** oxygen-pi-tui 가 내놓는 컨텍스트 뷰 (oxygen-pi-tui/context-ui.ts 의 CtxShared 와 같은 모양) */
+interface CtxShared { available(): boolean; isOpen(): boolean; toggle(): void; setSelected(on: boolean): void; setBarRows(n: number): void }
 
 export default function (pi: ExtensionAPI) {
   if (!enabled("MONITOR")) return;
@@ -79,13 +84,14 @@ export default function (pi: ExtensionAPI) {
   /** 바 항목을 연다: psmux 안이면 모니터 pane, 밖이면 /jobs · /flow (§2) */
   let uiCtx: any = null;
   const activate = (kind: BarKind) => {
+    if (kind === "ctx") { setFocus(-1); shared<CtxShared>("oxy.ctx")?.toggle(); return; }
     if (inPsmux) {
       const r = toggle(kind);
       if (!r.ok) uiCtx?.ui?.notify(r.message, "warning");
       return;
     }
     // 명령으로 실행되게 expandPromptTemplates (없으면 "/jobs" 가 모델에게 보내는 메시지가 된다 — 실측). 대화상자가 열리므로 바에서 나온다
-    focus = -1;
+    setFocus(-1);
     setTimeout(() => void pi.sendUserMessage(`/${kind}`, { expandPromptTemplates: true }), 0);
   };
 
@@ -103,18 +109,28 @@ export default function (pi: ExtensionAPI) {
 
   // ---------------------------------------------------------------- 하단 바
   let tui: any = null;
-  let focus = -1;            // 키보드로 바에 들어온 동안 선택한 항목 (-1 = 바에 없음)
+  let focus = -1;            // 키보드로 바에 들어온 동안 선택한 항목 (-1 = 바에 없음, ctx 도 센다)
   let ranges: BarRange[] = [];
-  const items = () => barItems(shared<{ summary(): JobsSummary }>("oxy.jobs")?.summary() ?? null,
-    shared<{ summary(): FlowSummary | null }>("oxy.flow")?.summary() ?? null, open);
+  const items = () => {
+    const c = shared<CtxShared>("oxy.ctx");
+    return barItems(shared<{ summary(): JobsSummary }>("oxy.jobs")?.summary() ?? null,
+      shared<{ summary(): FlowSummary | null }>("oxy.flow")?.summary() ?? null, open, { available: Boolean(c?.available()), open: Boolean(c?.isOpen()) });
+  };
+  /** 초점을 옮기고, ctx 를 골랐는지를 입력창 쪽(`ctx …` 강조)에 알린다 */
+  const setFocus = (n: number) => {
+    if (n === focus) return;
+    focus = n;
+    shared<CtxShared>("oxy.ctx")?.setSelected(n >= 0 && items()[n]?.kind === "ctx");
+  };
 
   const barComponent = (t: any, theme: any) => {
     tui = t;
     return {
       render(width: number): string[] {
         const list = items();
-        if (focus >= list.length) focus = list.length - 1;
-        if (!list.length) { ranges = []; return []; }
+        if (focus >= list.length) setFocus(list.length - 1);
+        // 그릴 항목이 없어도 ctx 를 골랐다면 키 안내를 보이기 위해 줄을 둔다
+        if (!list.some((i) => i.kind !== "ctx") && focus < 0) { ranges = []; shared<CtxShared>("oxy.ctx")?.setBarRows(0); return []; }
         // 기호 · 색은 Oxygen 기준 (docs/ui-unify-spec.md §2.2): 진행 중은 스피너(accent), 끝남 ✓, 실패 ×, 할 것 없음 ·.
         // 열린 모니터는 시그니처 색(o2.sage) 굵게
         const g = glyphs();
@@ -127,6 +143,7 @@ export default function (pi: ExtensionAPI) {
           hint: (s) => theme.fg("text", s),
         });
         ranges = r.ranges;
+        shared<CtxShared>("oxy.ctx")?.setBarRows(1);   // 컨텍스트 뷰가 입력창 아래 줄 수를 알아야 창 높이를 잡는다
         return [r.line];
       },
       handleMouse(e: any) {
@@ -150,18 +167,18 @@ export default function (pi: ExtensionAPI) {
     if (focus < 0) {
       if (!matchesKey(data, "down") || !editorFocused() || uiCtx?.ui?.getEditorText?.() !== "") return undefined;
       if (!items().length) return undefined;
-      focus = 0;
+      setFocus(0);
       tui?.requestRender();
       return { consume: true };
     }
-    const n = items().length;
-    if (matchesKey(data, "right")) focus = (focus + 1) % Math.max(1, n);
-    else if (matchesKey(data, "left")) focus = (focus - 1 + n) % Math.max(1, n);
-    else if (matchesKey(data, "enter")) { const it = items()[focus]; if (it) activate(it.kind); }
-    else if (matchesKey(data, "up") || matchesKey(data, "escape")) focus = -1;
-    else { focus = -1; tui?.requestRender(); return undefined; }   // 글자 키: 입력창으로 돌아가며 그대로 입력
+    const key: BarKey = matchesKey(data, "right") ? "right" : matchesKey(data, "left") ? "left" : matchesKey(data, "enter") ? "enter"
+      : matchesKey(data, "up") ? "up" : matchesKey(data, "escape") ? "escape" : "other";
+    const step = barKeyStep(focus, items().length, key, Boolean(shared<CtxShared>("oxy.ctx")?.isOpen()));
+    const it = step.activate ? items()[focus] : undefined;
+    setFocus(step.focus);
+    if (it) activate(it.kind);
     tui?.requestRender();
-    return { consume: true };
+    return step.consume ? { consume: true } : undefined;
   };
 
   // ---------------------------------------------------------------- 실시간 활동 live.json (docs/monitor-tui-spec.md §2)
@@ -256,6 +273,7 @@ export default function (pi: ExtensionAPI) {
   pi.on("session_shutdown", async (e: any) => {
     // 세션이 바뀌면 이 extension 은 새로 로드되므로 입력 가로채기 · 타이머를 정리한다
     for (const fn of cleanup.splice(0)) { try { fn(); } catch { /* 이미 정리됨 */ } }
+    try { shared<CtxShared>("oxy.ctx")?.setSelected(false); shared<CtxShared>("oxy.ctx")?.setBarRows(0); } catch { /* 입력창 쪽이 이미 없음 */ }
     // 모니터 pane 은 pi 를 끝낼 때만 닫는다 (/new · 세션 넘기기는 같은 pi 라 그대로 둔다)
     if (!closesMonitorsOnShutdown(e?.reason, ownsScreen)) return;
     try { paneManager().mgr?.closeAll(); } catch { /* 이미 닫힘 */ }
